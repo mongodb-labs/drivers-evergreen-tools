@@ -40,7 +40,9 @@ shift
 
 # drivers-orchestration owns the flag parsing (--docker [image], USE_DOCKER,
 # the OTEL auto-switch) and the dispatch; this launcher ensures the runtime
-# (uv, the refreshed CLIs) and the paths.
+# (uv, the refreshed CLIs) and the paths. --package drivers-orchestration
+# syncs that member's dependencies (psutil, mongo-orchestration): the
+# workspace root is virtual and its own environment installs none of them.
 case "$action" in
   start)
     . $SCRIPT_DIR/ensure-uv.sh
@@ -49,14 +51,14 @@ case "$action" in
     # Direct drivers-orchestration callers run install-cli.sh themselves.
     bash $SCRIPT_DIR/orchestration/setup.sh
     export DRIVERS_TOOLS MONGO_ORCHESTRATION_HOME MONGODB_BINARIES
-    exec uv run --quiet --project "$DRIVERS_TOOLS" python "$SCRIPT_DIR/orchestration/drivers_orchestration.py" run --mongodb-runner "$@"
+    exec uv run --quiet --project "$DRIVERS_TOOLS" --package drivers-orchestration python "$SCRIPT_DIR/orchestration/drivers_orchestration.py" run --mongodb-runner "$@"
     ;;
   stop)
     . $SCRIPT_DIR/ensure-uv.sh
     ensure_uv || exit 1
     bash $SCRIPT_DIR/orchestration/setup.sh
     export DRIVERS_TOOLS MONGO_ORCHESTRATION_HOME MONGODB_BINARIES
-    exec uv run --quiet --project "$DRIVERS_TOOLS" python "$SCRIPT_DIR/orchestration/drivers_orchestration.py" stop "$@"
+    exec uv run --quiet --project "$DRIVERS_TOOLS" --package drivers-orchestration python "$SCRIPT_DIR/orchestration/drivers_orchestration.py" stop "$@"
     ;;
   *)
     echo "Error: invalid command '$action'. Expected 'start' or 'stop'." >&2

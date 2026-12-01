@@ -11,6 +11,7 @@ env-driven form).
 
 from __future__ import annotations
 
+import argparse
 import os
 import re
 import shlex
@@ -24,6 +25,11 @@ NAME = "drivers-evergreen-tools"
 CONTAINER_NAME = "drivers-evergreen-tools"
 CONTAINER_DRIVERS_TOOLS = "/root/drivers-tools"
 CONTAINER_URI_TXT = f"{CONTAINER_DRIVERS_TOOLS}/uri.txt"
+
+# A bare --docker (no image value): distinct from --docker= so resolve_image
+# can defer the former to USE_DOCKER while preserving the latter for start()
+# to reject.
+_BARE_DOCKER = object()
 
 # The environment variables that drivers-orchestration reads in the container.
 FORWARDED_VARS = (
@@ -77,17 +83,67 @@ def run(engine: list[str], *args: str, **kwargs) -> subprocess.CompletedProcess:
     return subprocess.run([*engine, *args], check=False, **kwargs)
 
 
+def require_daemon(engine: list[str]) -> None:
+    """Die unless the container daemon answers."""
+    if (
+        run(
+            engine, "info", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        ).returncode
+        != 0
+    ):
+        die("the Docker or Podman daemon is not available.")
+
+
+def platform_args() -> list[str]:
+    """--platform arguments from DOCKER_PLATFORM or ARCH (e.g. linux/amd64)."""
+    docker_platform = os.environ.get("DOCKER_PLATFORM", "")
+    if docker_platform:
+        return shlex.split(docker_platform)
+    arch = os.environ.get("ARCH", "")
+    return ["--platform", f"linux/{arch}"] if arch else []
+
+
+def _parse_options(args: list[str]) -> argparse.Namespace:
+    """One scan for the options run_server consumes itself. resolve_topology,
+    resolve_orchestration_file, docker_requested, and resolve_image all parse
+    from here.
+
+    Two parsers because "forwarded" means different things to each: only the
+    --docker flag and its image are consumed from the caller's options (the
+    rest go verbatim to the container's entrypoint), while the topology and
+    orchestration-file options are read without being removed.
+    """
+    docker_parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    # --docker takes an optional image: a bare --docker defers to USE_DOCKER
+    # (the _BARE_DOCKER sentinel), while --docker= is an explicit empty image
+    # that start() rejects. argparse will not consume a -prefixed token as the
+    # value, so "--docker --topology=x" requests the default image.
+    docker_parser.add_argument(
+        "--docker", nargs="?", const=_BARE_DOCKER, default=None, metavar="image"
+    )
+    opts, forwarded = docker_parser.parse_known_args(args)
+
+    value_parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    value_parser.add_argument("--topology", default=None)
+    value_parser.add_argument(
+        "--orchestration-file", default=None, dest="orchestration_file"
+    )
+    value_parser.add_argument(
+        "--load-balancer", action="store_true", dest="load_balancer"
+    )
+    value_opts, _ = value_parser.parse_known_args(forwarded)
+    opts.topology = value_opts.topology
+    opts.orchestration_file = value_opts.orchestration_file
+    opts.load_balancer = value_opts.load_balancer
+    opts.forwarded = forwarded
+    return opts
+
+
 def resolve_topology(args: list[str], env: dict) -> str:
     """The requested topology: the env default, overridden by --topology flags."""
-    topology = env.get("TOPOLOGY", "")
-    load_balancer = bool(env.get("LOAD_BALANCER"))
-    for i, arg in enumerate(args):
-        if arg == "--topology" and i + 1 < len(args):
-            topology = args[i + 1]
-        elif arg.startswith("--topology="):
-            topology = arg.split("=", 1)[1]
-        elif arg == "--load-balancer":
-            load_balancer = True
+    opts = _parse_options(args)
+    topology = opts.topology or env.get("TOPOLOGY", "")
+    load_balancer = opts.load_balancer or bool(env.get("LOAD_BALANCER"))
     if load_balancer and not topology:
         topology = "sharded_cluster"
     return topology or "server"
@@ -95,13 +151,8 @@ def resolve_topology(args: list[str], env: dict) -> str:
 
 def resolve_orchestration_file(args: list[str], env: dict) -> str:
     """The orchestration config file: the env default, overridden by --orchestration-file flags."""
-    file = env.get("ORCHESTRATION_FILE", "")
-    for i, arg in enumerate(args):
-        if arg == "--orchestration-file" and i + 1 < len(args):
-            file = args[i + 1]
-        elif arg.startswith("--orchestration-file="):
-            file = arg.split("=", 1)[1]
-    return file
+    opts = _parse_options(args)
+    return opts.orchestration_file or env.get("ORCHESTRATION_FILE", "")
 
 
 def forwarded_env(env: dict) -> list[str]:
@@ -184,37 +235,6 @@ def dump_logs(engine: list[str]) -> None:
     run(engine, "logs", CONTAINER_NAME, stdout=sys.stderr, stderr=sys.stderr)
 
 
-def dump_diagnostics(engine: list[str]) -> None:
-    """On a wait timeout, dump the container log, the runner config, and the
-    server processes."""
-    print("--- container log (tail) ---", file=sys.stderr)
-    dump_logs(engine)
-    print("--- orchestration config ---", file=sys.stderr)
-    result = run(
-        engine,
-        "exec",
-        CONTAINER_NAME,
-        "cat",
-        f"{CONTAINER_DRIVERS_TOOLS}/.evergreen/orchestration/config.json",
-        capture_output=True,
-        text=True,
-    )
-    print(result.stdout or "(no config file)", file=sys.stderr)
-    print("--- server processes ---", file=sys.stderr)
-    result = run(
-        engine,
-        "exec",
-        CONTAINER_NAME,
-        "ps",
-        "-ax",
-        "-o",
-        "pid,args",
-        capture_output=True,
-        text=True,
-    )
-    print(result.stdout or "(ps unavailable in this image)", file=sys.stderr)
-
-
 def wait_for_server(engine: list[str]) -> None:
     # uri.txt appears after orchestration completes: the port is open and the
     # logs and expansions are ready.
@@ -235,7 +255,7 @@ def wait_for_server(engine: list[str]) -> None:
             sys.exit(1)
         time.sleep(2)
     print("Error: timed out waiting for orchestration to finish.", file=sys.stderr)
-    dump_diagnostics(engine)
+    dump_logs(engine)
     sys.exit(1)
 
 
@@ -263,27 +283,22 @@ def mirror_files(engine: list[str]) -> None:
         or DRIVERS_TOOLS / ".evergreen/orchestration"
     )
     mo_home.mkdir(parents=True, exist_ok=True)
-    mirror_file(
-        engine,
-        f"{CONTAINER_DRIVERS_TOOLS}/.evergreen/orchestration/server.log",
-        mo_home / "server.log",
-    )
-    mirror_file(
-        engine,
-        f"{CONTAINER_DRIVERS_TOOLS}/.evergreen/orchestration/out.log",
-        mo_home / "out.log",
-    )
-    mirror_file(engine, CONTAINER_URI_TXT, DRIVERS_TOOLS / "uri.txt")
-    mirror_file(
-        engine,
-        f"{CONTAINER_DRIVERS_TOOLS}/mo-expansion.sh",
-        DRIVERS_TOOLS / "mo-expansion.sh",
-    )
-    mirror_file(
-        engine,
-        f"{CONTAINER_DRIVERS_TOOLS}/mo-expansion.yml",
-        DRIVERS_TOOLS / "mo-expansion.yml",
-    )
+    orchestration = f"{CONTAINER_DRIVERS_TOOLS}/.evergreen/orchestration"
+    mirrors = [
+        (f"{orchestration}/server.log", mo_home / "server.log"),
+        (f"{orchestration}/out.log", mo_home / "out.log"),
+        (CONTAINER_URI_TXT, DRIVERS_TOOLS / "uri.txt"),
+        (
+            f"{CONTAINER_DRIVERS_TOOLS}/mo-expansion.sh",
+            DRIVERS_TOOLS / "mo-expansion.sh",
+        ),
+        (
+            f"{CONTAINER_DRIVERS_TOOLS}/mo-expansion.yml",
+            DRIVERS_TOOLS / "mo-expansion.yml",
+        ),
+    ]
+    for source, target in mirrors:
+        mirror_file(engine, source, target)
 
 
 def verify_connection() -> None:
@@ -328,18 +343,10 @@ def build_image(engine: list[str], image: str, dockerfile: Path) -> None:
     dockerignore = context / ".dockerignore"
     dockerignore.write_text((context / ".gitignore").read_text() + "**/*venv\n")
 
-    platform_parts: list[str] = []
-    docker_platform = os.environ.get("DOCKER_PLATFORM", "")
-    arch = os.environ.get("ARCH", "")
-    if docker_platform:
-        platform_parts = shlex.split(docker_platform)
-    elif arch:
-        platform_parts = ["--platform", f"linux/{arch}"]
-
     get_id = getattr(os, "getuid", lambda: 1000)
     get_gid = getattr(os, "getgid", lambda: 1000)
     build_args = [
-        *platform_parts,
+        *platform_args(),
         "-t",
         f"{NAME}:{image}",
         "-f",
@@ -382,39 +389,10 @@ def aws_forward_args(env: dict) -> list[str]:
     return args
 
 
-def _scan_docker_flags(args: list[str]) -> tuple[bool, str | None, list[str]]:
-    """One scan for docker intent: the --docker flag's presence anywhere in
-    the options, its explicit image, and the options with the docker flags
-    stripped. resolve_image and docker_requested both parse from here.
-    """
-    image = None
-    requested = False
-    forwarded = []
-    skip_next = False
-    for arg in args:
-        if skip_next:
-            skip_next = False
-            if not arg.startswith("-"):
-                image = arg
-            else:
-                forwarded.append(arg)
-            continue
-        if arg == "--docker":
-            requested = True
-            skip_next = True
-        elif arg.startswith("--docker="):
-            requested = True
-            image = arg.split("=", 1)[1]
-        else:
-            forwarded.append(arg)
-    return requested, image, forwarded
-
-
 def docker_requested(args: list[str], env: dict) -> bool:
     """Whether the caller asked for the container flow: a --docker flag
     anywhere in the options, or USE_DOCKER set to anything but ""/0."""
-    requested, _image, _forwarded = _scan_docker_flags(args)
-    if requested:
+    if _parse_options(args).docker is not None:
         return True
     return env.get("USE_DOCKER", "") not in ("", "0")
 
@@ -426,25 +404,22 @@ def resolve_image(args: list[str], env: dict) -> tuple[str, list[str]]:
     image wins over USE_DOCKER, a bare --docker defers to it, and
     USE_DOCKER=1 means the default image (ubuntu22.04).
     """
-    _requested, image, forwarded = _scan_docker_flags(args)
+    opts = _parse_options(args)
+    # A bare --docker defers to USE_DOCKER; --docker= stays an explicit empty
+    # image for start() to reject.
+    image = opts.docker if opts.docker not in (None, _BARE_DOCKER) else None
     if image is None:
         use_docker = env.get("USE_DOCKER", "")
         if use_docker and use_docker not in ("0", "1"):
             image = use_docker
         else:
             image = "ubuntu22.04"
-    return image, forwarded
+    return image, opts.forwarded
 
 
 def start(image: str, forwarded_args: list[str]) -> None:
     engine = engine_command()
-    if (
-        run(
-            engine, "info", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-        ).returncode
-        != 0
-    ):
-        die("the Docker or Podman daemon is not available.")
+    require_daemon(engine)
 
     # Reject unsupported combinations.
     if os.environ.get("LOCAL_ATLAS"):
@@ -472,20 +447,12 @@ def start(image: str, forwarded_args: list[str]) -> None:
     build_image(engine, image, dockerfile)
 
     entrypoint = os.environ.get("ENTRYPOINT", "/root/local-entrypoint.sh")
-    docker_platform = os.environ.get("DOCKER_PLATFORM", "")
-    arch = os.environ.get("ARCH", "")
-    if docker_platform:
-        platform_parts = shlex.split(docker_platform)
-    elif arch:
-        platform_parts = ["--platform", f"linux/{arch}"]
-    else:
-        platform_parts = []
 
     run_args = [
         "-d",
         "--name",
         CONTAINER_NAME,
-        *platform_parts,
+        *platform_args(),
         *forwarded_env(os.environ),
         *aws_forward_args(os.environ),
     ]
@@ -548,13 +515,7 @@ def start(image: str, forwarded_args: list[str]) -> None:
 
 def stop() -> None:
     engine = engine_command()
-    if (
-        run(
-            engine, "info", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-        ).returncode
-        != 0
-    ):
-        die("the Docker or Podman daemon is not available.")
+    require_daemon(engine)
     print(f"Stopping the {CONTAINER_NAME} container...")
     if (
         container_running(engine)
