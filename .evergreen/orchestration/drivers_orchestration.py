@@ -26,6 +26,7 @@ from pathlib import Path, PureWindowsPath
 import psutil
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import otel
 from mongodb_runner import _mongodb_runner_supported, start_mongodb_runner
 from otel import (
     OTEL_DIR_NAME,
@@ -277,12 +278,19 @@ def handle_docker_config(data):
         item["ipv6"] = False
         item["bind_ip"] = "0.0.0.0,::1"
         item["dbpath"] = f"/tmp/mongo-{item['port']}"
+        # A --shardsvr mongod with persisted data waits for its recorded config
+        # server before listening, so a stale dbpath poisons the next start
+        # (DRIVERS-3748). Wipe the path: docker mode treats it as scratch.
+        shutil.rmtree(item["dbpath"], ignore_errors=True)
         os.makedirs(item["dbpath"], exist_ok=True)
 
     if "routers" in data:
         for router in data["routers"]:
             router["ipv6"] = False
             router["bind_ip"] = "0.0.0.0,::1"
+            # A mongo-orchestration config-file key for the fallback path;
+            # mongodb_runner strips it because --logpath diverts the runner's
+            # listener-line stream (DRIVERS-3748).
             router["logpath"] = f"/tmp/mongodb-{item['port']}.log"
 
 
@@ -474,6 +482,17 @@ def clean_run(opts):
     shutil.rmtree(normalize_path(otel_dir), ignore_errors=True)
 
 
+def archive_mongodl_args(default_args: str, version: str) -> str:
+    """The mongodl arguments for the server archive download. MONGODB_DOWNLOAD_URL,
+    when set, is downloaded directly instead of resolving the version here
+    (run-mongodb.sh --docker forwards the URL into the container).
+    """
+    download_url = os.environ.get("MONGODB_DOWNLOAD_URL")
+    if download_url:
+        return f"{default_args} --download-url {download_url}"
+    return f"{default_args} --version {version}"
+
+
 def run(opts):
     # Deferred import so we can run as a script without the cli installed.
     from mongodl import main as mongodl
@@ -539,7 +558,7 @@ def run(opts):
 
     if not opts.local_atlas:
         # Download the archive.
-        args = f"{default_args} --version {mongodl_version}"
+        args = archive_mongodl_args(default_args, mongodl_version)
         args += " --strip-path-components 2 --component archive"
         if not opts.existing_binaries_dir:
             LOGGER.info(f"Downloading mongodb {mongodl_version} to {mdb_binaries}...")
@@ -942,7 +961,60 @@ def stop(opts):
             LOGGER.info(f"Stopping {name} by process name... done.")
 
 
+def _run_server():
+    """The docker member's run_server module.
+
+    A deliberate orchestration-to-docker dependency between the two workspace
+    members: neither package declares the other, so the module's directory
+    goes on sys.path for a plain import.
+    """
+    docker_dir = str(Path(__file__).resolve().parent.parent / "docker")
+    if docker_dir not in sys.path:
+        sys.path.insert(0, docker_dir)
+    import run_server
+
+    return run_server
+
+
+def _docker_requested(argv: list[str]) -> bool:
+    """Whether the caller asked for the container flow: the --docker flag
+    (docker/run_server.docker_requested is the single parser), USE_DOCKER, or
+    OTEL on a non-Linux host (the file exporter needs a Linux server)."""
+    if _run_server().docker_requested(argv, os.environ):
+        return True
+    otel_requested = "--otel" in argv or os.environ.get("OTEL")
+    return bool(otel_requested) and otel.PLATFORM != "linux"
+
+
+def _run_docker(command: str, argv: list[str]) -> None:
+    """Run the container flow: docker/run_server.py owns the image build, the
+    detached run, the wait, the log mirror, and the connectivity check."""
+    run_server = _run_server()
+    image, forwarded = run_server.resolve_image(argv, os.environ)
+    if command == "stop":
+        run_server.stop()
+    else:
+        run_server.start(image, forwarded)
+
+
 def main():
+    command = sys.argv[1]
+    argv = sys.argv[2:]
+    if command in ("run", "start", "stop") and _docker_requested(argv):
+        # Recursion guard: inside the container DOCKER_RUNNING is set, and a
+        # nested docker flow would mean docker-in-docker.
+        if os.environ.get("DOCKER_RUNNING"):
+            raise ValueError("--docker is not supported inside the container")
+        # The OTEL auto-switch: the file exporter needs a Linux server.
+        if ("--otel" in argv or os.environ.get("OTEL")) and otel.PLATFORM != "linux":
+            print(
+                "OTEL requires a Linux server; running in docker mode instead.",
+                file=sys.stderr,
+            )
+        _run_docker(command, argv)
+        return
+    if command == "run":
+        os.environ["DEBUG"] = "mongodb-runner"
     opts, command = get_options()
     if command == "run":
         run(opts)

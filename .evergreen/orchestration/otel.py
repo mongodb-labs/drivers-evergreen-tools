@@ -120,7 +120,9 @@ def validate_otel_opts(opts):
     """
     if not getattr(opts, "otel", False):
         return
-    if os.environ.get("DOCKER_RUNNING"):
+    # Internal flag, set only by docker/run_server.py, recording that the container
+    # mounts the host's trace directory so the exported spans stay readable.
+    if os.environ.get("DOCKER_RUNNING") and not os.environ.get("OTEL_TRACE_DIR_SHARED"):
         raise ValueError(
             "--otel is not supported with DOCKER_RUNNING: the container "
             "filesystem is not readable by the host test process"
@@ -139,6 +141,14 @@ def validate_otel_opts(opts):
                 f"--otel requires MongoDB 9.0+ (OTel setParameters do not "
                 f"exist on {opts.version})"
             )
+    # The file exporter needs a Linux server. run-mongodb.sh switches to
+    # docker mode automatically on non-Linux hosts; this rejects direct
+    # drivers-orchestration callers.
+    if PLATFORM != "linux" and not os.environ.get("OTEL_TRACE_DIR_SHARED"):
+        raise ValueError(
+            "--otel requires a Linux server; on this host run it in a "
+            "container (run-mongodb.sh --docker does this automatically)"
+        )
 
 
 def check_mongod_version(binaries_dir):

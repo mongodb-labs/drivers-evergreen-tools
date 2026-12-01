@@ -2,6 +2,9 @@
 
 get_distro ()
 {
+   # No pattern below matches every host (e.g. macOS): default to empty so
+   # callers running under `set -u` do not die on an unbound variable.
+   DISTRO=""
    if [ -f /etc/os-release ]; then
       . /etc/os-release
       DISTRO="${ID}-${VERSION_ID}"

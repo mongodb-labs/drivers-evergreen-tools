@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Tear down docker-releated assets.
+# Tear down docker-related assets.
 #
 set -eu
 
@@ -17,8 +17,9 @@ if ! command -v $DOCKER &> /dev/null; then
     exit 0
 fi
 
-# Kill all containers.
-$DOCKER rm "$($DOCKER ps -a -q)" &> /dev/null || true
+# Remove all containers (-f force-removes running ones: the --docker flow's
+# container runs detached and keeps its log tail running).
+$DOCKER rm -f "$($DOCKER ps -a -q)" &> /dev/null || true
 
 # Remove all images.
 $DOCKER rmi -f "$($DOCKER images -a -q)" &> /dev/null || true

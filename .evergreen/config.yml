@@ -353,10 +353,25 @@ functions:
       params:
         binary: bash
         env:
-          ENTRYPOINT: /root/test-entrypoint.sh
-        include_expansions_in_env: [AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN, TARGET_IMAGE, ARCH, MONGODB_VERSION]
+          # Vars from the task: test-docker (latest, default image) and
+          # test-docker-4.2 (4.2, rhel8, amd64) share this function.
+          USE_DOCKER: ${TARGET_IMAGE|1}
+          MONGODB_VERSION: ${MONGODB_VERSION|latest}
+          ARCH: ${ARCH|}
+          CI: "true"
+        include_expansions_in_env: [AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN]
         args:
-          - ${DRIVERS_TOOLS}/.evergreen/docker/run-server.sh
+          - ${DRIVERS_TOOLS}/.evergreen/run-mongodb.sh
+          - start
+          - --docker
+    - command: subprocess.exec
+      type: test
+      params:
+        binary: bash
+        args:
+          - ${DRIVERS_TOOLS}/.evergreen/run-mongodb.sh
+          - stop
+          - --docker
     - command: subprocess.exec
       type: test
       params:
@@ -376,6 +391,8 @@ functions:
     - command: shell.exec
       type: test
       params:
+        env:
+          CI: "true"
         include_expansions_in_env: [AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN]
         working_dir: "src"
         script: |
@@ -574,6 +591,17 @@ functions:
         binary: bash
         include_expansions_in_env: [AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN]
         args: [src/.evergreen/tests/test-mongodb-runner.sh]
+
+  "run run-in-docker test":
+    - command: subprocess.exec
+      type: test
+      params:
+        binary: bash
+        env:
+          MONGODB_VERSION: latest
+          CI: "true"
+        include_expansions_in_env: [AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN]
+        args: [src/.evergreen/tests/test-run-in-docker.sh]
 
   "run cli test partial":
     - command: subprocess.exec
@@ -987,6 +1015,11 @@ tasks:
         - func: "run docker test"
           vars:
             MONGODB_VERSION: latest
+
+    - name: "test-run-in-docker"
+      tags: ["latest", "docker", "pr"]
+      commands:
+        - func: "run run-in-docker test"
 
     - name: "test-docker-4.2"
       tags: ["latest", "docker", "pr"]
@@ -1635,12 +1668,24 @@ buildvariants:
           - "test-drivers-tools-archive"
           - "test-ensure-uv"
           - "test-cli-full"
-          - "test-otel"
           - "test-mongodb-runner-full"
           - "test-happy-eyeballs"
           - "test-ocsp"
           - "test-8.0-standalone-require-api"
           - "test-legacy-versions"
+    # test-otel runs on the Linux and macOS legs only (no Windows).
+    - if:
+        auth: "auth"
+        ssl: "nossl"
+        os-fully-featured: "rhel8"
+      then:
+        add_tasks: ["test-otel"]
+    - if:
+        auth: "auth"
+        ssl: "nossl"
+        os-fully-featured: "macos-15-amd64"
+      then:
+        add_tasks: ["test-otel"]
 
 - matrix_name: "tests-os-requires-50"
   matrix_spec: {"os-requires-50": "*", auth: "*", ssl: "*" }

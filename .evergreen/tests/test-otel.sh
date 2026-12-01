@@ -5,10 +5,6 @@ set -eu
 
 SCRIPT_DIR=$(dirname ${BASH_SOURCE[0]})
 ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
-# uv needs a native Windows path on Cygwin (it rejects /cygdrive/... paths).
-if [ "${OSTYPE:-}" = cygwin ]; then
-  ROOT_DIR="$(cygpath -m "$ROOT_DIR")"
-fi
 . $SCRIPT_DIR/../handle-paths.sh
 . $SCRIPT_DIR/../ensure-uv.sh
 
@@ -51,6 +47,24 @@ assert_gate_rejects "local-atlas" \
   env OTEL=1 ./orchestration/drivers-orchestration run --version latest --local-atlas
 assert_gate_rejects "DOCKER_RUNNING" \
   env OTEL=1 DOCKER_RUNNING=true ./orchestration/drivers-orchestration run --version latest
+
+# Off Linux, OTEL runs switch to the container: the platform gate rejects a
+# native OTEL run, and run-mongodb.sh delegates --otel/OTEL to docker mode.
+# Prove both, then skip the Linux-only live sections below.
+if [ "$(uname -s)" != "Linux" ]; then
+  printf 'import sys\nwith open("engine-stub.log", "a") as f:\n    f.write(" ".join(sys.argv[1:]) + "\\n")\n' > docker-stub.py
+  out=$(DOCKER_COMMAND="uv run --project ${ROOT_DIR:?} python docker-stub.py" bash ./run-mongodb.sh stop --otel 2>&1)
+  echo "$out" | grep -q "running in docker mode"
+  grep -q '^info' "$PWD/engine-stub.log"
+  out=$(OTEL=1 DOCKER_COMMAND="uv run --project ${ROOT_DIR:?} python docker-stub.py" bash ./run-mongodb.sh stop 2>&1)
+  echo "$out" | grep -q "running in docker mode"
+  grep -q '^info' "$PWD/engine-stub.log"
+  rm -f docker-stub.py engine-stub.log
+  popd > /dev/null
+  make -C ${DRIVERS_TOOLS} test
+  echo "OTel orchestration test... done."
+  exit 0
+fi
 
 # The authoritative version gate probes the binary that will actually run: a
 # real 8.0 binary via --existing-binaries-dir must be rejected before the
@@ -105,8 +119,9 @@ rm -rf ${EXISTING_BIN_LATEST}
 # the runner translates procParams.setParameter into --setParameter args, so
 # the injected OTel parameters must be applied there too.
 OTEL=1 MONGODB_VERSION=latest bash ./run-mongodb.sh start
-# run() silently falls back to mongo-orchestration when mongodb-runner is
-# unsupported on the host, which would make the assertions below meaningless
+# run() falls back to mongo-orchestration without an error when
+# mongodb-runner is unsupported on the host, which would make the assertions
+# below meaningless
 MO_HOME=${MONGO_ORCHESTRATION_HOME:-${DRIVERS_TOOLS}/.evergreen/orchestration}
 if ! uv run python -c "import json; json.load(open('${MO_HOME}/out.log'))" 2>/dev/null; then
   echo "ERROR: mongodb-runner path fell back to mongo-orchestration"
@@ -126,7 +141,7 @@ $MONGODB_BINARIES/mongosh "mongodb://localhost:27017/?directConnection=true" --e
   if (!p.opentelemetryTraceDirectory.endsWith("27017") ||
       p.openTelemetryExternalTracing.tokenBucketRateLimit.maxTokens !== 1000 ||
       p.openTelemetryTracingFileFlushCount !== 1) {
-    throw new Error("unexpected OTel parameters via mongodb-runner: " + JSON.stringify(p));
+    throw new Error("unexpected OTel parameters from mongodb-runner: " + JSON.stringify(p));
   }
   print("OTEL_RUNNER_PARAMS_OK");
 ' | grep -q OTEL_RUNNER_PARAMS_OK

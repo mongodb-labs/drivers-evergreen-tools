@@ -24,6 +24,14 @@ for the CI that runs it.
 - `.evergreen/<feature>/`: one subfolder per feature (e.g. `csfle`, `atlas`, `auth_oidc`,
   `k8s`), each with its own README and scripts. New features follow this layout; see
   [CONTRIBUTING.md#new-features](./CONTRIBUTING.md#new-features).
+- `.evergreen/docker/`: a workspace member (`drivers-docker`). The container-run
+  logic (`run-mongodb.sh --docker`) is in `docker/run_server.py` (standard-library
+  only), run with `uv run --project <root>` (the root, not the member:
+  uv cannot discover the workspace from inside the nested member). The
+  orchestration also imports `run_server` for its docker dispatch
+  (`drivers_orchestration._run_docker`): a deliberate orchestration-to-docker
+  dependency between the two members, wired with `sys.path` since neither
+  package declares the other.
 - `.evergreen/orchestration/`: the MongoDB server/topology launcher. Has its own
   `pyproject.toml`; as a workspace member its dependencies resolve through the root
   `uv.lock`.

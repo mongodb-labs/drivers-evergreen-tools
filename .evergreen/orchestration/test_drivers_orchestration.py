@@ -4,15 +4,22 @@ python -m unittest test_drivers_orchestration -v
 
 import json
 import os
+import shlex
+import shutil
 import sys
 import tempfile
 import unittest
 import unittest.mock
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "docker"))
+import drivers_orchestration
 import mongodb_runner
+import otel
+import run_server
 from otel import (
     OTEL_EXTERNAL_TRACING_JSON,
     OTEL_SAMPLING_JSON,
@@ -28,6 +35,36 @@ EXPECTED_PARAMS = {
     "openTelemetryExternalTracing": OTEL_EXTERNAL_TRACING_JSON,
     "openTelemetryTracingFileFlushCount": 1,
 }
+
+
+class TestArchiveMongodlArgs(unittest.TestCase):
+    def setUp(self):
+        os.environ.pop("MONGODB_DOWNLOAD_URL", None)
+
+    tearDown = setUp
+
+    def test_resolves_version_without_url(self):
+        self.assertEqual(
+            drivers_orchestration.archive_mongodl_args("--out /binaries", "latest"),
+            "--out /binaries --version latest",
+        )
+
+    def test_url_overrides_version_resolution(self):
+        url = (
+            "https://downloads.example.com/linux/"
+            "mongodb-linux-x86_64-enterprise-ubuntu2204-latest.tgz"
+            "?X-Amz-Signature=SECRET"
+        )
+        with mock.patch.dict(os.environ, {"MONGODB_DOWNLOAD_URL": url}):
+            args = drivers_orchestration.archive_mongodl_args(
+                "--out /binaries", "latest"
+            )
+        self.assertNotIn("--version", args)
+        self.assertIn(f"--download-url {url}", args)
+        # The URL must survive the shlex.split round-trip as a single token.
+        tokens = shlex.split(args)
+        self.assertIn("--download-url", tokens)
+        self.assertEqual(tokens[tokens.index("--download-url") + 1], url)
 
 
 class TestHandleOtelConfig(unittest.TestCase):
@@ -194,6 +231,12 @@ def make_opts(**kwargs):
 class TestValidateOtelOpts(unittest.TestCase):
     def setUp(self):
         os.environ.pop("DOCKER_RUNNING", None)
+        os.environ.pop("OTEL_TRACE_DIR_SHARED", None)
+        # The suite must not depend on the host OS: default to linux (the
+        # platform gate passes); the non-Linux tests override to darwin.
+        platform_patch = mock.patch.object(otel, "PLATFORM", "linux")
+        platform_patch.start()
+        self.addCleanup(platform_patch.stop)
 
     tearDown = setUp
 
@@ -240,6 +283,43 @@ class TestValidateOtelOpts(unittest.TestCase):
         os.environ["DOCKER_RUNNING"] = "true"
         with self.assertRaisesRegex(ValueError, "DOCKER_RUNNING"):
             validate_otel_opts(make_opts())
+
+    def test_docker_running_allowed_with_shared_trace_dir(self):
+        os.environ["DOCKER_RUNNING"] = "true"
+        os.environ["OTEL_TRACE_DIR_SHARED"] = "1"
+        validate_otel_opts(make_opts())
+
+    def test_shared_trace_dir_does_not_bypass_other_gates(self):
+        os.environ["DOCKER_RUNNING"] = "true"
+        os.environ["OTEL_TRACE_DIR_SHARED"] = "1"
+        with self.assertRaisesRegex(ValueError, "local-atlas"):
+            validate_otel_opts(make_opts(local_atlas=True))
+        with self.assertRaisesRegex(ValueError, "9.0"):
+            validate_otel_opts(make_opts(version="8.0"))
+
+    def test_shared_trace_dir_is_noop_without_docker_running(self):
+        os.environ["OTEL_TRACE_DIR_SHARED"] = "1"
+        validate_otel_opts(make_opts())
+
+    def test_non_linux_native_rejected(self):
+        # The OTel file exporter needs a Linux server; on a non-Linux host,
+        # run it in a container instead.
+        with mock.patch.object(otel, "PLATFORM", "darwin"):
+            with self.assertRaisesRegex(ValueError, "Linux server"):
+                validate_otel_opts(make_opts())
+
+    def test_non_linux_shared_container_allowed(self):
+        os.environ["DOCKER_RUNNING"] = "true"
+        os.environ["OTEL_TRACE_DIR_SHARED"] = "1"
+        with mock.patch.object(otel, "PLATFORM", "darwin"):
+            validate_otel_opts(make_opts())
+
+    def test_platform_gate_runs_after_other_gates(self):
+        with mock.patch.object(otel, "PLATFORM", "darwin"):
+            with self.assertRaisesRegex(ValueError, "local-atlas"):
+                validate_otel_opts(make_opts(local_atlas=True))
+            with self.assertRaisesRegex(ValueError, "9.0"):
+                validate_otel_opts(make_opts(version="8.0"))
 
     def test_local_atlas_rejected(self):
         with self.assertRaisesRegex(ValueError, "local-atlas"):
@@ -350,6 +430,180 @@ class TestMongodbRunnerHost(unittest.TestCase):
         self.assertEqual(config["host"], "localhost")
         self.assertEqual(config["shards"][0]["host"], "127.0.0.1")
         self.assertNotIn("host", config["shards"][1])
+
+
+class TestHandleProcParamsStripsLogPath(unittest.TestCase):
+    """The runner bridge must not translate `logpath` into a --logpath arg.
+
+    The runner follows the server's output (or its own logDir) for the listener
+    line, and --logpath diverts that stream, so the start waits forever
+    (DRIVERS-3748). The logpath key is a mongo-orchestration config-file key
+    that handle_docker_config injects on routers for the fallback path. It must
+    not leak into mongosArgs.
+    """
+
+    def test_logpath_param_is_not_translated_to_an_arg(self):
+        args = []
+        mongodb_runner._handle_proc_params({"logpath": "/tmp/mongodb-27017.log"}, args)
+        self.assertNotIn("--logpath", args)
+        self.assertNotIn("/tmp/mongodb-27017.log", args)
+
+    def test_other_params_still_translate(self):
+        # Guard against over-stripping: everything but logpath passes through.
+        # (enableTestCommands=true is appended unconditionally.)
+        args = []
+        mongodb_runner._handle_proc_params(
+            {"logpath": "/tmp/x.log", "slowThreshold": 300}, args
+        )
+        self.assertEqual(
+            args,
+            ["--slowThreshold", "300", "--setParameter", "enableTestCommands=true"],
+        )
+
+    def test_docker_router_logpath_never_reaches_mongos_args(self):
+        # The end-to-end shape handle_docker_config produces in container mode.
+        data = {
+            "shards": [
+                {
+                    "shardParams": {
+                        "members": [{"procParams": {"shardsvr": True, "port": 27217}}]
+                    }
+                }
+            ],
+            "routers": [
+                {
+                    "port": 27017,
+                    "ipv6": False,
+                    "bind_ip": "0.0.0.0,::1",
+                    "logpath": "/tmp/mongodb-27017.log",
+                }
+            ],
+        }
+        config = mongodb_runner._get_cluster_options(
+            data, SimpleNamespace(topology="sharded_cluster"), static=True
+        )
+        mongos_args = config["mongosArgs"][0]
+        self.assertNotIn("--logpath", mongos_args)
+        self.assertNotIn("/tmp/mongodb-27017.log", mongos_args)
+        # The neighboring docker adjustments still translate.
+        self.assertEqual(mongos_args[0:2], ["--port", "27017"])
+        self.assertIn("--bind_ip", mongos_args)
+
+
+class TestHandleDockerConfigWipesStaleDbPaths(unittest.TestCase):
+    """Docker mode reuses fixed per-port dbpaths under /tmp across runs. A
+    --shardsvr mongod with persisted data waits for its recorded config server
+    before listening, so a stale dbpath blocks every later sharded start
+    (DRIVERS-3748). The paths are ephemeral scratch, and each start wipes them.
+    """
+
+    PORT = 27999  # outside the runner's fixed sharded range (27217-27219)
+
+    def setUp(self):
+        self.dbpath = Path(f"/tmp/mongo-{self.PORT}")
+
+    def tearDown(self):
+        shutil.rmtree(self.dbpath, ignore_errors=True)
+
+    def _config(self):
+        return {
+            "shards": [
+                {
+                    "shardParams": {
+                        "members": [
+                            {
+                                "procParams": {
+                                    "ipv6": True,
+                                    "shardsvr": True,
+                                    "port": self.PORT,
+                                }
+                            }
+                        ]
+                    }
+                }
+            ]
+        }
+
+    def test_stale_dbpath_content_is_wiped(self):
+        # Simulate a previous run: a dbpath carrying a prior cluster's state.
+        self.dbpath.mkdir(parents=True, exist_ok=True)
+        (self.dbpath / "WiredTiger").write_text("stale cluster identity")
+
+        drivers_orchestration.handle_docker_config(self._config())
+
+        self.assertFalse(
+            (self.dbpath / "WiredTiger").exists(), "stale dbpath was not wiped"
+        )
+        self.assertTrue(self.dbpath.is_dir())
+
+    def test_fresh_dbpath_is_still_created(self):
+        shutil.rmtree(self.dbpath, ignore_errors=True)
+        data = self._config()
+
+        drivers_orchestration.handle_docker_config(data)
+
+        self.assertTrue(self.dbpath.is_dir())
+        # The neighboring docker adjustments still apply.
+        member = data["shards"][0]["shardParams"]["members"][0]["procParams"]
+        self.assertEqual(member["bind_ip"], "0.0.0.0,::1")
+        self.assertFalse(member["ipv6"])
+
+
+class TestDockerDispatch(unittest.TestCase):
+    """--docker / USE_DOCKER / the OTEL auto-switch on a non-Linux host route
+    main() into the docker flow (docker/run_server.py), which owns the image
+    parsing and the container lifecycle. The native orchestration flow is
+    untouched.
+    """
+
+    def setUp(self):
+        docker_dir = str(Path(__file__).resolve().parent.parent / "docker")
+        if docker_dir not in sys.path:
+            sys.path.insert(0, docker_dir)
+        os.environ.pop("DOCKER_RUNNING", None)
+        os.environ.pop("USE_DOCKER", None)
+
+    def tearDown(self):
+        os.environ.pop("DOCKER_RUNNING", None)
+        os.environ.pop("USE_DOCKER", None)
+
+    def test_run_with_docker_delegates_to_run_server_start(self):
+        with mock.patch.object(sys, "argv", ["prog", "run", "--docker", "rhel8"]):
+            with mock.patch.object(run_server, "start") as start:
+                drivers_orchestration.main()
+        start.assert_called_once_with("rhel8", [])
+
+    def test_use_docker_selects_the_docker_flow(self):
+        with mock.patch.dict(os.environ, {"USE_DOCKER": "rhel8"}), mock.patch.object(
+            sys, "argv", ["prog", "run"]
+        ), mock.patch.object(run_server, "start") as start:
+            drivers_orchestration.main()
+        start.assert_called_once_with("rhel8", [])
+
+    def test_otel_flag_enables_docker_off_linux(self):
+        with mock.patch.object(otel, "PLATFORM", "darwin"), mock.patch.object(
+            sys, "argv", ["prog", "run", "--otel"]
+        ), mock.patch.object(run_server, "start") as start:
+            drivers_orchestration.main()
+        start.assert_called_once_with("ubuntu22.04", ["--otel"])
+
+    def test_recursion_guard_inside_the_container(self):
+        with mock.patch.dict(os.environ, {"DOCKER_RUNNING": "true"}), mock.patch.object(
+            sys, "argv", ["prog", "run", "--docker", "rhel8"]
+        ), mock.patch.object(run_server, "start") as start:
+            with self.assertRaises(ValueError):
+                drivers_orchestration.main()
+        start.assert_not_called()
+
+    def test_native_flow_untouched_without_docker(self):
+        with mock.patch.object(sys, "argv", ["prog", "run"]), mock.patch.object(
+            drivers_orchestration, "run"
+        ) as run, mock.patch.object(
+            drivers_orchestration.subprocess, "run"
+        ), mock.patch.object(run_server, "start") as start:
+            drivers_orchestration.main()
+        run.assert_called_once()
+        start.assert_not_called()
 
 
 if __name__ == "__main__":

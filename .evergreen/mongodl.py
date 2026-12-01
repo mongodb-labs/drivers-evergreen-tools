@@ -1006,11 +1006,17 @@ def _dl_component(
     test: bool,
     no_download: bool,
     latest_build_branch: "str|None",
+    download_url: "str|None",
     retries: int,
 ) -> ExpandResult:
     LOGGER.info(f"Download {component} {version}-{edition} for {target}-{arch}")
     get_sig_url = None
-    if version in ("latest-build", "latest"):
+    if download_url:
+        # A caller-provided (possibly credential-carrying) URL: use it
+        # directly, skipping version resolution and the shasum check.
+        dl_url = download_url
+        sha256 = None
+    elif version in ("latest-build", "latest"):
         dl_url, get_sig_url = _latest_build_url(
             cache, target, arch, edition, component, latest_build_branch
         )
@@ -1387,6 +1393,14 @@ def main(argv=None):
         metavar="BRANCH_NAME",
     )
     dl_grp.add_argument(
+        "--download-url",
+        help="Download the archive from this URL directly, instead of "
+        "resolving the version. Used for credential-carrying URLs "
+        "(MONGODB_DOWNLOAD_URL); the shasum is not checked.",
+        metavar="URL",
+        default=None,
+    )
+    dl_grp.add_argument(
         "--retries",
         help="The number of times to retry a failed download "
         "(both the full.json version list and the component)",
@@ -1400,7 +1414,9 @@ def main(argv=None):
         LOGGER.setLevel(logging.WARNING)
 
     cache = Cache.open_in(args.cache_dir)
-    cache.refresh_full_json(retries=int(args.retries))
+    # A caller-provided URL skips version resolution: no manifest access.
+    if not args.download_url:
+        cache.refresh_full_json(retries=int(args.retries))
 
     version = args.version
     # Translate perf version if applicable:
@@ -1440,6 +1456,7 @@ def main(argv=None):
         test=args.test,
         no_download=args.no_download,
         latest_build_branch=args.latest_build_branch,
+        download_url=args.download_url,
         retries=int(args.retries),
     )
     if result is ExpandResult.Empty and args.empty_is_error:

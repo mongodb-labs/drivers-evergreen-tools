@@ -5,8 +5,8 @@ set -eu
 rm -rf $DRIVERS_TOOLS/.evergreen/venv || true
 rm -rf $DRIVERS_TOOLS/.evergreen/node-artifacts || true
 
-# Start the server.
+# Start the server, forwarding any options to run-mongodb.sh.
 cd $DRIVERS_TOOLS
-make run-server
+bash .evergreen/run-mongodb.sh start "$@"
 
 echo "Server started!"
