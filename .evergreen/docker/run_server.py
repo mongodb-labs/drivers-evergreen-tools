@@ -42,6 +42,8 @@ FORWARDED_VARS = (
     "AUTH_AWS",
     "INSTALL_LEGACY_SHELL",
     "GLIBC_TUNABLES",
+    # Maps "latest" to "latest-stable" in the container too.
+    "GITHUB_ACTION",
 )
 
 # Not exported by handle-paths.sh: derive it from this file's location
@@ -129,10 +131,10 @@ def _parse_options(args: list[str]) -> argparse.Namespace:
 
 
 def resolve_topology(args: list[str], env: dict, load_balancer: bool = False) -> str:
-    """The requested topology: the env default, overridden by --topology
-    flags; a load balancer with no explicit topology implies sharded_cluster.
+    """The requested topology, with the environment-first precedence
+    get_options applies in the container.
     """
-    topology = _parse_options(args).topology or env.get("TOPOLOGY", "")
+    topology = env.get("TOPOLOGY", "") or _parse_options(args).topology
     if load_balancer and not topology:
         return "sharded_cluster"
     return topology or "server"
@@ -262,29 +264,35 @@ def mirror_files(engine: list[str]) -> None:
     )
     mo_home.mkdir(parents=True, exist_ok=True)
     orchestration = f"{CONTAINER_DRIVERS_TOOLS}/.evergreen/orchestration"
-    mirrors = [
-        (f"{orchestration}/server.log", mo_home / "server.log"),
-        (f"{orchestration}/out.log", mo_home / "out.log"),
-        (CONTAINER_URI_TXT, DRIVERS_TOOLS / "uri.txt"),
-        (
-            f"{CONTAINER_DRIVERS_TOOLS}/mo-expansion.sh",
-            DRIVERS_TOOLS / "mo-expansion.sh",
-        ),
-        (
-            f"{CONTAINER_DRIVERS_TOOLS}/mo-expansion.yml",
-            DRIVERS_TOOLS / "mo-expansion.yml",
-        ),
-    ]
-    for source, target in mirrors:
+    # Keyed by target, since the caller's cwd can alias DRIVERS_TOOLS.
+    cwd = Path.cwd()
+    # The runner's out.log holds container pids and dbpaths that native stop
+    # would read as host state, so it mirrors under a docker name.
+    mirrors = {
+        mo_home / "server.log": f"{orchestration}/server.log",
+        mo_home / "docker-out.log": f"{orchestration}/out.log",
+        DRIVERS_TOOLS / "uri.txt": CONTAINER_URI_TXT,
+        DRIVERS_TOOLS / "mo-expansion.sh": f"{CONTAINER_DRIVERS_TOOLS}/mo-expansion.sh",
+        DRIVERS_TOOLS
+        / "mo-expansion.yml": f"{CONTAINER_DRIVERS_TOOLS}/mo-expansion.yml",
+        # Native orchestration writes the expansions to the caller's cwd too.
+        cwd / "mo-expansion.sh": f"{CONTAINER_DRIVERS_TOOLS}/mo-expansion.sh",
+        cwd / "mo-expansion.yml": f"{CONTAINER_DRIVERS_TOOLS}/mo-expansion.yml",
+    }
+    for target, source in mirrors.items():
         mirror_file(engine, source, target)
 
 
-def verify_connection() -> None:
+def verify_connection(forwarded_args: list[str]) -> None:
     uri = (
         DRIVERS_TOOLS / "uri.txt"
     ).read_text().strip() or "mongodb://127.0.0.1:27017/?serverSelectionTimeoutMS=10000"
     extra = ""
     ssl = os.environ.get("SSL", "")
+    # The container's get_options lets SSL override --ssl, so the flag decides
+    # TLS only when the variable is unset.
+    if not ssl and "--ssl" in forwarded_args:
+        ssl = "yes"
     if ssl and ssl != "nossl":
         extra = (
             f"--tls --tlsCAFile {DRIVERS_TOOLS}/.evergreen/x509gen/ca.pem"
@@ -341,12 +349,25 @@ def build_image(engine: list[str], image: str, dockerfile: Path) -> None:
             die("the image build failed")
 
 
-def aws_forward_args(env: dict) -> list[str]:
+def aws_forward_args(args: list[str], env: dict) -> list[str]:
     """-e NAME arguments forwarding the host's AWS identity by name, so secret
-    values stay out of the task log. The nightly download presigns with them;
-    without them mongodl falls back to the newest stable release.
+    values stay out of the task log. Only nightly downloads need it, so the
+    effective version follows the container's precedence, where
+    MONGODB_VERSION overrides --version.
     """
     version = env.get("MONGODB_VERSION", "")
+    if not version:
+        for i, arg in enumerate(args):
+            if (
+                arg == "--version"
+                and i + 1 < len(args)
+                and not args[i + 1].startswith("-")
+            ):
+                version = args[i + 1]
+                break
+            if arg.startswith("--version="):
+                version = arg.split("=", 1)[1]
+                break
     private = version in ("latest", "latest-build") or (
         env.get("MONGODL_PRIVATE_ARTIFACTS") == "1"
     )
@@ -427,7 +448,7 @@ def start(image: str, forwarded_args: list[str]) -> None:
         NAME,
         *platform_args(),
         *forwarded_env(os.environ),
-        *aws_forward_args(os.environ),
+        *aws_forward_args(forwarded_args, os.environ),
     ]
 
     for mapping in port_mappings:
@@ -435,9 +456,10 @@ def start(image: str, forwarded_args: list[str]) -> None:
 
     # Generated orchestration configs are gitignored, so the image build skips
     # them. Mount the running config when the host has one.
-    orchestration_file = _parse_options(
-        forwarded_args
-    ).orchestration_file or os.environ.get("ORCHESTRATION_FILE", "")
+    orchestration_file = (
+        os.environ.get("ORCHESTRATION_FILE", "")
+        or _parse_options(forwarded_args).orchestration_file
+    )
     if orchestration_file:
         mount_topology = "server" if topology == "standalone" else topology
         rel = f".evergreen/orchestration/configs/{mount_topology}s/{orchestration_file}"
@@ -468,12 +490,17 @@ def start(image: str, forwarded_args: list[str]) -> None:
 
     mirror_files(engine)
     rewrite_container_paths(
-        [DRIVERS_TOOLS / "mo-expansion.sh", DRIVERS_TOOLS / "mo-expansion.yml"],
+        [
+            DRIVERS_TOOLS / "mo-expansion.sh",
+            DRIVERS_TOOLS / "mo-expansion.yml",
+            Path.cwd() / "mo-expansion.sh",
+            Path.cwd() / "mo-expansion.yml",
+        ],
         CONTAINER_DRIVERS_TOOLS,
         str(DRIVERS_TOOLS),
     )
     print("Verifying connectivity on 27017...")
-    verify_connection()
+    verify_connection(forwarded_args)
     print("Verifying connectivity on 27017... done.")
 
 

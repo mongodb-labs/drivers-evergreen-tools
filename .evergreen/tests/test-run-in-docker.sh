@@ -40,7 +40,10 @@ fi
 USE_DOCKER=1 bash ./run-mongodb.sh start
 connect_mongodb
 test -f "${MONGO_ORCHESTRATION_HOME}/server.log" || { echo "ERROR: missing ${MONGO_ORCHESTRATION_HOME}/server.log"; ls -la "${MONGO_ORCHESTRATION_HOME}" || true; exit 1; }
-test -f "${MONGO_ORCHESTRATION_HOME}/out.log" || { echo "ERROR: missing ${MONGO_ORCHESTRATION_HOME}/out.log"; exit 1; }
+# The runner state mirrors under a docker name, since native stop reads
+# out.log as host state.
+test -f "${MONGO_ORCHESTRATION_HOME}/docker-out.log" || { echo "ERROR: missing ${MONGO_ORCHESTRATION_HOME}/docker-out.log"; exit 1; }
+test ! -f "${MONGO_ORCHESTRATION_HOME}/out.log" || { echo "ERROR: docker run leaked out.log into native stop state"; exit 1; }
 test -s "${DRIVERS_TOOLS}/uri.txt" || { echo "ERROR: missing ${DRIVERS_TOOLS}/uri.txt"; exit 1; }
 bash ./run-mongodb.sh stop --docker
 if command -v podman &> /dev/null; then

@@ -39,26 +39,27 @@ action="$1"
 shift
 
 # drivers-orchestration owns the flag parsing (--docker [image], USE_DOCKER)
-# and the dispatch; this launcher ensures the runtime (uv, the refreshed CLIs)
-# and the paths. --package drivers-orchestration
-# syncs that member's dependencies (psutil, mongo-orchestration): the
-# workspace root is virtual and its own environment installs none of them.
+# and the dispatch. This launcher ensures the runtime and the paths, and runs
+# the installed CLI, whose environment carries setup.sh's pymongo pins.
 case "$action" in
   start)
     . $SCRIPT_DIR/ensure-uv.sh
     ensure_uv || exit 1
-    # Ensure the CLIs are up to date (the pymongo pins follow MONGODB_VERSION).
-    # Direct drivers-orchestration callers run install-cli.sh themselves.
+    # Ensure the CLIs are up to date.
     bash $SCRIPT_DIR/orchestration/setup.sh
     export DRIVERS_TOOLS MONGO_ORCHESTRATION_HOME MONGODB_BINARIES
-    exec uv run --quiet --project "$DRIVERS_TOOLS" --package drivers-orchestration python "$SCRIPT_DIR/orchestration/drivers_orchestration.py" run --mongodb-runner "$@"
+    # A cached runner shim runs with any node on PATH, so put the checkout's
+    # node first.
+    export DEBUG=mongodb-runner
+    . $SCRIPT_DIR/init-node-and-npm-env.sh
+    exec $SCRIPT_DIR/orchestration/drivers-orchestration run --mongodb-runner "$@"
     ;;
   stop)
     . $SCRIPT_DIR/ensure-uv.sh
     ensure_uv || exit 1
     bash $SCRIPT_DIR/orchestration/setup.sh
     export DRIVERS_TOOLS MONGO_ORCHESTRATION_HOME MONGODB_BINARIES
-    exec uv run --quiet --project "$DRIVERS_TOOLS" --package drivers-orchestration python "$SCRIPT_DIR/orchestration/drivers_orchestration.py" stop "$@"
+    exec $SCRIPT_DIR/orchestration/drivers-orchestration stop "$@"
     ;;
   *)
     echo "Error: invalid command '$action'. Expected 'start' or 'stop'." >&2

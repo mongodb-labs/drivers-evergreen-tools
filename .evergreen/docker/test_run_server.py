@@ -21,11 +21,13 @@ class TestResolveTopology(unittest.TestCase):
             run_server.resolve_topology([], {"TOPOLOGY": "replica_set"}),
             "replica_set",
         )
+        # get_options lets the environment override flags, so env-first keeps
+        # the host ports matching the deployment.
         self.assertEqual(
             run_server.resolve_topology(
                 ["--topology", "sharded_cluster"], {"TOPOLOGY": "replica_set"}
             ),
-            "sharded_cluster",
+            "replica_set",
         )
         self.assertEqual(
             run_server.resolve_topology(["--topology=replica_set"], {}),
@@ -239,7 +241,7 @@ class TestAwsForwarding(unittest.TestCase):
             "AWS_SESSION_TOKEN": "token",
         }
         self.assertEqual(
-            run_server.aws_forward_args(env),
+            run_server.aws_forward_args([], env),
             [
                 "-e",
                 "AWS_ACCESS_KEY_ID",
@@ -250,8 +252,31 @@ class TestAwsForwarding(unittest.TestCase):
             ],
         )
 
+    def test_version_flag_decides_without_the_variable(self):
+        # MONGODB_VERSION overrides --version in the container, so the flag
+        # decides only when the variable is unset.
+        env = {"AWS_ACCESS_KEY_ID": "key", "AWS_SECRET_ACCESS_KEY": "secret"}
+        self.assertEqual(
+            run_server.aws_forward_args(["--version", "latest-build"], env),
+            ["-e", "AWS_ACCESS_KEY_ID", "-e", "AWS_SECRET_ACCESS_KEY"],
+        )
+        self.assertEqual(run_server.aws_forward_args(["--version=4.2"], env), [])
+        self.assertEqual(
+            run_server.aws_forward_args(
+                ["--version", "4.2"],
+                {
+                    "MONGODB_VERSION": "latest-build",
+                    "AWS_ACCESS_KEY_ID": "key",
+                    "AWS_SECRET_ACCESS_KEY": "secret",
+                },
+            ),
+            ["-e", "AWS_ACCESS_KEY_ID", "-e", "AWS_SECRET_ACCESS_KEY"],
+        )
+
     def test_published_versions_forward_nothing(self):
-        self.assertEqual(run_server.aws_forward_args({"MONGODB_VERSION": "4.2"}), [])
+        self.assertEqual(
+            run_server.aws_forward_args([], {"MONGODB_VERSION": "4.2"}), []
+        )
 
 
 class TestMirrorFile(unittest.TestCase):
