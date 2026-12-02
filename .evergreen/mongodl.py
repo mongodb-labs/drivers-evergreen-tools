@@ -592,6 +592,19 @@ def _strip_presigned_query(url: str) -> str:
     return parsed._replace(query="").geturl()
 
 
+def _redact_credentials(url: str) -> str:
+    """Mask query-string credentials for display, for AWS presigned URLs and
+    arbitrary --download-url values alike. The original URL still reaches the
+    request and the explicit --no-download output.
+    """
+    redacted = _strip_presigned_query(url)
+    if redacted == url and "?" in url:
+        # A non-AWS URL can still carry credentials (e.g. ?sig=...), and the
+        # safe redaction is dropping the whole query.
+        return url.split("?", 1)[0]
+    return redacted
+
+
 def _is_missing_artifact_error(exc: BaseException) -> bool:
     """Tell whether a download failure is an HTTP 404 for the artifact itself.
 
@@ -663,7 +676,9 @@ class Cache:
             resp = urllib.request.urlopen(req, context=SSL_CONTEXT, timeout=30)
         except urllib.error.HTTPError as e:
             if e.code != 304:
-                raise RuntimeError(f"Failed to download [{cache_url}]") from e
+                raise RuntimeError(
+                    f"Failed to download [{_redact_credentials(cache_url)}]"
+                ) from e
             assert dest.is_file(), (
                 "The download cache is missing an expected file",
                 dest,
@@ -1042,9 +1057,9 @@ def _dl_component(
                 cache, version, target, arch, edition, component
             )
 
-    # The presigned URL embeds short-lived credentials, so keep log output
-    # redacted. --no-download prints the full URL for the calling program.
-    redacted_url = _strip_presigned_query(dl_url)
+    # The URL can embed short-lived credentials, so keep log output redacted.
+    # --no-download prints the full URL for the calling program.
+    redacted_url = _redact_credentials(dl_url)
     LOGGER.info("Download url: %s", redacted_url)
     print(dl_url if no_download else redacted_url)
 

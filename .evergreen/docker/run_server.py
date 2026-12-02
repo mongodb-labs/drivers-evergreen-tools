@@ -44,6 +44,7 @@ FORWARDED_VARS = (
     "GLIBC_TUNABLES",
     "TLS_PEM_KEY_FILE",
     "TLS_CA_FILE",
+    "TLS_CERT_KEY_FILE",
     # Maps "latest" to "latest-stable" in the container too.
     "GITHUB_ACTION",
 )
@@ -300,10 +301,10 @@ def tls_requested(forwarded_args: list[str], config_file: Path) -> bool:
     return "--ssl" in forwarded_args
 
 
-def verify_connection(forwarded_args: list[str], config_file: Path) -> None:
-    uri = (
-        DRIVERS_TOOLS / "uri.txt"
-    ).read_text().strip() or "mongodb://127.0.0.1:27017/?serverSelectionTimeoutMS=10000"
+def check_extra_args(forwarded_args: list[str], config_file: Path) -> str:
+    """The mongosh arguments for the connectivity check: TLS when the
+    deployment uses it, and the API version when the server requires one.
+    """
     extra = ""
     if tls_requested(forwarded_args, config_file):
         # The caller's own CA verifies their certificate chain; x509gen's
@@ -314,7 +315,52 @@ def verify_connection(forwarded_args: list[str], config_file: Path) -> None:
             or f"{DRIVERS_TOOLS}/.evergreen/x509gen/ca.pem"
         )
         extra = f"--tls --tlsCAFile {ca} --tlsAllowInvalidHostnames"
-    env = dict(os.environ, MONGODB_URI=uri, MONGOSH_EXTRA_ARGS=extra)
+    if (
+        os.environ.get("REQUIRE_API_VERSION")
+        or "--require-api-version" in forwarded_args
+    ):
+        extra += " --apiVersion 1"
+    return extra
+
+
+def bootstrap_mongosh() -> None:
+    """Install the shell with mongosh_dl when missing, so the connectivity
+    check does not resolve a download for the host distro.
+    """
+    bin_dir = Path(os.environ.get("MONGODB_BINARIES") or DRIVERS_TOOLS / "mongodb/bin")
+    if (bin_dir / "mongosh").is_file():
+        return
+    subprocess.run(
+        [
+            "uv",
+            "run",
+            "--no-project",
+            "python",
+            "mongosh_dl.py",
+            "--out",
+            str(bin_dir.parent),
+            "--strip-path-components",
+            "1",
+            "--retries",
+            "5",
+        ],
+        cwd=str(DRIVERS_TOOLS / ".evergreen"),
+        check=False,
+    )
+    if not (bin_dir / "mongosh").is_file():
+        die("could not install mongosh for the connectivity check.")
+
+
+def verify_connection(forwarded_args: list[str], config_file: Path) -> None:
+    uri = (
+        DRIVERS_TOOLS / "uri.txt"
+    ).read_text().strip() or "mongodb://127.0.0.1:27017/?serverSelectionTimeoutMS=10000"
+    bootstrap_mongosh()
+    env = dict(
+        os.environ,
+        MONGODB_URI=uri,
+        MONGOSH_EXTRA_ARGS=check_extra_args(forwarded_args, config_file),
+    )
     result = subprocess.run(
         ["bash", str(DRIVERS_TOOLS / ".evergreen/check-connection.sh")],
         env=env,
@@ -422,9 +468,21 @@ def tls_cert_files(args: list[str], env: dict) -> list[Path]:
     values = [
         env.get("TLS_PEM_KEY_FILE") or _flag_value("--tls-pem-key-file", args),
         env.get("TLS_CA_FILE") or _flag_value("--tls-ca-file", args),
-        _flag_value("--tls-cert-key-file", args),
+        env.get("TLS_CERT_KEY_FILE") or _flag_value("--tls-cert-key-file", args),
     ]
     return [Path(value) for value in values if value]
+
+
+def absolutize_tls_cert_paths(args: list[str]) -> None:
+    """Resolve the certificate paths in the environment, so the docker mounts
+    and the container's config reference absolute paths. The forwarded
+    variables then override the relative flag values inside the container.
+    """
+    for var in ("TLS_PEM_KEY_FILE", "TLS_CA_FILE", "TLS_CERT_KEY_FILE"):
+        flag = f"--{var.lower().replace('_', '-')}"
+        value = os.environ.get(var) or _flag_value(flag, args)
+        if value:
+            os.environ[var] = str(Path(value).resolve())
 
 
 def docker_requested(args: list[str], env: dict) -> bool:
@@ -482,6 +540,10 @@ def start(image: str, forwarded_args: list[str]) -> None:
     build_image(engine, image, dockerfile)
 
     entrypoint = os.environ.get("ENTRYPOINT", "/root/local-entrypoint.sh")
+
+    # The mounts and the forwarded variables need absolute paths, so resolve
+    # them before building the run arguments.
+    absolutize_tls_cert_paths(forwarded_args)
 
     run_args = [
         "-d",

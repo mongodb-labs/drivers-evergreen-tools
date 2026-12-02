@@ -344,5 +344,29 @@ class RefreshFullJsonRetryTest(unittest.TestCase):
         self.assertEqual(len(attempts), 1)
 
 
+class RedactCredentialsTest(unittest.TestCase):
+    """Display redaction drops query-string credentials from arbitrary URLs."""
+
+    def test_aws_presigned_url(self):
+        url = "https://s3.amazonaws.com/bucket/archive.tgz?X-Amz-Signature=SECRET"
+        self.assertEqual(
+            mongodl._redact_credentials(url),
+            "https://s3.amazonaws.com/bucket/archive.tgz",
+        )
+
+    def test_non_aws_credentialed_url(self):
+        # Azure-style SAS parameters are not AWS presign parameters, and the
+        # safe redaction is dropping the whole query.
+        url = "https://blob.core.windows.net/d/nightly's/mongodb.tgz?sv=x&sig=SECRET"
+        self.assertEqual(
+            mongodl._redact_credentials(url),
+            "https://blob.core.windows.net/d/nightly's/mongodb.tgz",
+        )
+
+    def test_queryless_and_no_download_urls_are_untouched(self):
+        url = "https://downloads.example.com/linux/mongodb.tgz"
+        self.assertEqual(mongodl._redact_credentials(url), url)
+
+
 if __name__ == "__main__":
     unittest.main()

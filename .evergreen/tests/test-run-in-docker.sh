@@ -104,6 +104,14 @@ touch "$tlsdir/server.pem" "$tlsdir/ca.pem"
 TLS_PEM_KEY_FILE="$tlsdir/server.pem" TLS_CA_FILE="$tlsdir/ca.pem" DOCKER_COMMAND="$stub" timeout 120 bash ./run-mongodb.sh start --docker > /dev/null 2>&1 || true
 grep -q -- "-v $tlsdir/server.pem:$tlsdir/server.pem" "$stub_log" || { echo "ERROR: the TLS pem was not mounted"; exit 1; }
 grep -q -- "-v $tlsdir/ca.pem:$tlsdir/ca.pem" "$stub_log" || { echo "ERROR: the TLS ca was not mounted"; exit 1; }
+
+# Docker rejects relative mount targets, so relative certificate paths
+# resolve against the caller's working directory.
+touch "$tlsdir/rel.pem"
+: > "$stub_log"
+(cd "$tlsdir" && TLS_PEM_KEY_FILE=rel.pem DOCKER_COMMAND="$stub" timeout 120 bash "$DRIVERS_TOOLS/.evergreen/run-mongodb.sh" start --docker > /dev/null 2>&1 || true)
+grep -q -- "-v $tlsdir/rel.pem:$tlsdir/rel.pem" "$stub_log" || { echo "ERROR: the relative TLS pem was not mounted at an absolute path"; exit 1; }
+grep -q -- "-e TLS_PEM_KEY_FILE=$tlsdir/rel.pem" "$stub_log" || { echo "ERROR: the relative TLS pem was forwarded relative"; exit 1; }
 rm -rf "$tlsdir"
 
 # --help prints usage without running lifecycle actions.

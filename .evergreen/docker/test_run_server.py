@@ -263,6 +263,68 @@ class TestTlsRequested(unittest.TestCase):
         self.assertFalse(run_server.tls_requested([], self.plain_config))
 
 
+class TestCheckExtraArgs(unittest.TestCase):
+    def setUp(self):
+        for var in ("SSL", "TLS_CA_FILE", "REQUIRE_API_VERSION"):
+            os.environ.pop(var, None)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.ssl_config = Path(self.tmp.name) / "basic-ssl.json"
+        self.ssl_config.write_text('{"sslParams": {}}')
+
+    tearDown = setUp
+
+    def test_tls_args(self):
+        self.assertEqual(
+            run_server.check_extra_args([], self.ssl_config),
+            f"--tls --tlsCAFile {run_server.DRIVERS_TOOLS}/.evergreen/x509gen/ca.pem"
+            " --tlsAllowInvalidHostnames",
+        )
+        self.assertEqual(run_server.check_extra_args([], Path("nope")), "")
+
+    def test_api_version(self):
+        # The server rejects commands without an API version when the
+        # deployment enables requireApiVersion.
+        with mock.patch.dict(os.environ, {"REQUIRE_API_VERSION": "1"}):
+            self.assertEqual(
+                run_server.check_extra_args([], Path("nope")), " --apiVersion 1"
+            )
+        self.assertEqual(
+            run_server.check_extra_args(["--require-api-version"], Path("nope")),
+            " --apiVersion 1",
+        )
+
+
+class TestAbsolutizeTlsCertPaths(unittest.TestCase):
+    def test_relative_paths_resolve(self):
+        # Docker mounts need absolute targets, and the container's config
+        # references the paths verbatim.
+        with tempfile.TemporaryDirectory() as tmp:
+            workdir = Path(tmp)
+            (workdir / "server.pem").touch()
+            env = {"TLS_PEM_KEY_FILE": "server.pem"}
+            saved = os.getcwd()
+            os.chdir(workdir)
+            try:
+                with mock.patch.dict(os.environ, env):
+                    run_server.absolutize_tls_cert_paths(
+                        ["--tls-ca-file", "ca.pem", "--tls-cert-key-file=/x/client.pem"]
+                    )
+                    self.assertEqual(
+                        os.environ["TLS_PEM_KEY_FILE"], str(workdir / "server.pem")
+                    )
+                    self.assertEqual(os.environ["TLS_CA_FILE"], str(workdir / "ca.pem"))
+                    self.assertEqual(os.environ["TLS_CERT_KEY_FILE"], "/x/client.pem")
+            finally:
+                os.chdir(saved)
+
+    def test_unset_options_stay_unset(self):
+        with mock.patch.dict(os.environ, {}):
+            run_server.absolutize_tls_cert_paths([])
+            self.assertNotIn("TLS_PEM_KEY_FILE", os.environ)
+            self.assertNotIn("TLS_CA_FILE", os.environ)
+            self.assertNotIn("TLS_CERT_KEY_FILE", os.environ)
+
+
 class TestMainHelp(unittest.TestCase):
     def test_help_does_not_dispatch(self):
         # --help must not run lifecycle actions.
@@ -295,6 +357,15 @@ class TestTlsCertFiles(unittest.TestCase):
         )
         self.assertEqual(
             run_server.tls_cert_files(["--tls-cert-key-file=/x/client.pem"], {}),
+            [Path("/x/client.pem")],
+        )
+
+    def test_cert_key_env_wins_over_flag(self):
+        # The cert-key option follows the same env-first precedence as the
+        # other two, or the mount would keep the relative flag value.
+        env = {"TLS_CERT_KEY_FILE": "/x/client.pem"}
+        self.assertEqual(
+            run_server.tls_cert_files(["--tls-cert-key-file=rel/client.pem"], env),
             [Path("/x/client.pem")],
         )
 
