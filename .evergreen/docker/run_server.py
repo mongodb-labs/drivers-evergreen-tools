@@ -42,6 +42,8 @@ FORWARDED_VARS = (
     "AUTH_AWS",
     "INSTALL_LEGACY_SHELL",
     "GLIBC_TUNABLES",
+    "TLS_PEM_KEY_FILE",
+    "TLS_CA_FILE",
     # Maps "latest" to "latest-stable" in the container too.
     "GITHUB_ACTION",
 )
@@ -288,13 +290,15 @@ def mirror_files(engine: list[str]) -> None:
 
 def tls_requested(forwarded_args: list[str], config_file: Path) -> bool:
     """Whether the container deployment expects TLS connections, following the
-    container's precedence: SSL overrides --ssl, and an explicitly selected
-    orchestration config can enable TLS itself.
+    container's precedence: SSL overrides --ssl, while TLS certificate options
+    and an explicitly selected orchestration config enable TLS themselves.
     """
     ssl = os.environ.get("SSL", "")
     if ssl:
         return ssl != "nossl"
     if "--ssl" in forwarded_args:
+        return True
+    if tls_cert_files(forwarded_args, os.environ):
         return True
     return config_file.is_file() and "sslParams" in config_file.read_text()
 
@@ -305,10 +309,14 @@ def verify_connection(forwarded_args: list[str], config_file: Path) -> None:
     ).read_text().strip() or "mongodb://127.0.0.1:27017/?serverSelectionTimeoutMS=10000"
     extra = ""
     if tls_requested(forwarded_args, config_file):
-        extra = (
-            f"--tls --tlsCAFile {DRIVERS_TOOLS}/.evergreen/x509gen/ca.pem"
-            " --tlsAllowInvalidHostnames"
+        # The caller's own CA verifies their certificate chain; x509gen's
+        # verifies the baked-in one.
+        ca = (
+            os.environ.get("TLS_CA_FILE", "")
+            or _flag_value("--tls-ca-file", forwarded_args)
+            or f"{DRIVERS_TOOLS}/.evergreen/x509gen/ca.pem"
         )
+        extra = f"--tls --tlsCAFile {ca} --tlsAllowInvalidHostnames"
     env = dict(os.environ, MONGODB_URI=uri, MONGOSH_EXTRA_ARGS=extra)
     result = subprocess.run(
         ["bash", str(DRIVERS_TOOLS / ".evergreen/check-connection.sh")],
@@ -398,6 +406,30 @@ def aws_forward_args(args: list[str], env: dict) -> list[str]:
     return args
 
 
+def _flag_value(flag: str, args: list[str]) -> str:
+    """The value of a --flag value / --flag=value option, or ""."""
+    for i, arg in enumerate(args):
+        if arg == flag and i + 1 < len(args):
+            return args[i + 1]
+        if arg.startswith(f"{flag}="):
+            return arg.split("=", 1)[1]
+    return ""
+
+
+def tls_cert_files(args: list[str], env: dict) -> list[Path]:
+    """The TLS certificate files the deployment references, from the
+    environment and the flags, with the environment-first precedence
+    get_options applies. The container's config references them verbatim, so
+    they are mounted at their host paths.
+    """
+    values = [
+        env.get("TLS_PEM_KEY_FILE") or _flag_value("--tls-pem-key-file", args),
+        env.get("TLS_CA_FILE") or _flag_value("--tls-ca-file", args),
+        _flag_value("--tls-cert-key-file", args),
+    ]
+    return [Path(value) for value in values if value]
+
+
 def docker_requested(args: list[str], env: dict) -> bool:
     """Whether the caller asked for the container flow: a --docker flag
     anywhere in the options, or USE_DOCKER set to anything but ""/0."""
@@ -431,17 +463,6 @@ def start(image: str, forwarded_args: list[str]) -> None:
     # Reject unsupported combinations, env or flag form.
     if os.environ.get("LOCAL_ATLAS") or "--local-atlas" in forwarded_args:
         die("LOCAL_ATLAS is not supported with --docker.")
-    tls_flags = {
-        "--tls-pem-key-file",
-        "--tls-ca-file",
-        "--tls-cert-key-file",
-    }
-    if (
-        os.environ.get("TLS_PEM_KEY_FILE")
-        or os.environ.get("TLS_CA_FILE")
-        or any(arg.split("=", 1)[0] in tls_flags for arg in forwarded_args)
-    ):
-        die("TLS certificate options are not supported with --docker.")
     # Sharded clusters run through the same flow (DRIVERS-3748).
     load_balancer = (
         bool(os.environ.get("LOAD_BALANCER")) or "--load-balancer" in forwarded_args
@@ -473,6 +494,13 @@ def start(image: str, forwarded_args: list[str]) -> None:
 
     for mapping in port_mappings:
         run_args += ["-p", mapping]
+
+    # Mount the TLS certificate files at their host paths, since the
+    # container's config references them verbatim.
+    for cert_file in tls_cert_files(forwarded_args, os.environ):
+        if not cert_file.is_file():
+            die(f"the TLS certificate file {cert_file} does not exist.")
+        run_args += ["-v", f"{cert_file}:{cert_file}"]
 
     # Generated orchestration configs are gitignored, so the image build skips
     # them. Mount the running config when the host has one.

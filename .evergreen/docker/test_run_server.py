@@ -228,7 +228,8 @@ class TestRewriteContainerPaths(unittest.TestCase):
 
 class TestTlsRequested(unittest.TestCase):
     def setUp(self):
-        os.environ.pop("SSL", None)
+        for var in ("SSL", "TLS_PEM_KEY_FILE", "TLS_CA_FILE"):
+            os.environ.pop(var, None)
         self.tmp = tempfile.TemporaryDirectory()
         self.ssl_config = Path(self.tmp.name) / "basic-ssl.json"
         self.ssl_config.write_text('{"sslParams": {}}')
@@ -247,10 +248,46 @@ class TestTlsRequested(unittest.TestCase):
         self.assertTrue(run_server.tls_requested(["--ssl"], Path("nope")))
         self.assertFalse(run_server.tls_requested([], Path("nope")))
 
+    def test_tls_cert_options(self):
+        # Supplying the server's own certificate enables TLS.
+        env = {"TLS_PEM_KEY_FILE": "/x/server.pem", "TLS_CA_FILE": "/x/ca.pem"}
+        with mock.patch.dict(os.environ, env):
+            self.assertTrue(run_server.tls_requested([], Path("nope")))
+        self.assertTrue(
+            run_server.tls_requested(["--tls-pem-key-file=/x/server.pem"], Path("nope"))
+        )
+
     def test_orchestration_config(self):
         # An explicitly selected config can enable TLS itself.
         self.assertTrue(run_server.tls_requested([], self.ssl_config))
         self.assertFalse(run_server.tls_requested([], self.plain_config))
+
+
+class TestTlsCertFiles(unittest.TestCase):
+    def test_env_flag_and_precedence(self):
+        # get_options lets the environment override flags.
+        env = {"TLS_PEM_KEY_FILE": "/x/server.pem", "TLS_CA_FILE": "/x/ca.pem"}
+        self.assertEqual(
+            run_server.tls_cert_files(
+                ["--tls-pem-key-file=/y/server.pem", "--tls-ca-file", "/y/ca.pem"], env
+            ),
+            [Path("/x/server.pem"), Path("/x/ca.pem")],
+        )
+
+    def test_flag_forms(self):
+        self.assertEqual(
+            run_server.tls_cert_files(
+                ["--tls-pem-key-file=/x/server.pem", "--tls-ca-file", "/x/ca.pem"], {}
+            ),
+            [Path("/x/server.pem"), Path("/x/ca.pem")],
+        )
+        self.assertEqual(
+            run_server.tls_cert_files(["--tls-cert-key-file=/x/client.pem"], {}),
+            [Path("/x/client.pem")],
+        )
+
+    def test_unset_options_resolve_to_nothing(self):
+        self.assertEqual(run_server.tls_cert_files([], {}), [])
 
 
 class TestAwsForwarding(unittest.TestCase):

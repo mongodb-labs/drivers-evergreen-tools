@@ -35,14 +35,19 @@ if bash ./run-mongodb.sh start --docker --local-atlas; then
   echo "ERROR: --local-atlas should be rejected with --docker"
   exit 1
 fi
-if TLS_PEM_KEY_FILE=/tmp/x.pem bash ./run-mongodb.sh start --docker; then
-  echo "ERROR: TLS_PEM_KEY_FILE should be rejected with --docker"
-  exit 1
-fi
-if bash ./run-mongodb.sh start --docker --tls-pem-key-file=/tmp/x.pem; then
-  echo "ERROR: --tls-pem-key-file should be rejected with --docker"
-  exit 1
-fi
+
+# TLS certificate options mount their files at their host paths, which the
+# container's config references verbatim. The stubbed engine records its args.
+tlsdir=$(mktemp -d)
+touch "$tlsdir/server.pem" "$tlsdir/ca.pem"
+stub_log=$(mktemp)
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "$STUB_LOG"\nexit 0\n' > "$stub"
+chmod +x "$stub"
+rm -f "$stub_log"
+out=$(TLS_PEM_KEY_FILE="$tlsdir/server.pem" TLS_CA_FILE="$tlsdir/ca.pem" DOCKER_COMMAND="$stub" STUB_LOG="$stub_log" timeout 120 bash ./run-mongodb.sh start --docker 2>&1 || true)
+grep -q -- "-v $tlsdir/server.pem:$tlsdir/server.pem" "$stub_log" || { echo "ERROR: the TLS pem was not mounted:" >&2; grep "drivers-evergreen-tools:rhel8" "$stub_log" | tail -1 >&2; exit 1; }
+grep -q -- "-v $tlsdir/ca.pem:$tlsdir/ca.pem" "$stub_log" || { echo "ERROR: the TLS ca was not mounted"; exit 1; }
+rm -rf "$tlsdir" "$stub_log"
 
 # USE_DOCKER selects the default image.
 USE_DOCKER=1 bash ./run-mongodb.sh start

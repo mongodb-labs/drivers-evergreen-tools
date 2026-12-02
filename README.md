@@ -222,10 +222,12 @@ Set `USE_DOCKER` to `1` or to an image name to choose the container without
 the flag. An explicit image with the flag wins over `USE_DOCKER`; a bare
 `--docker` uses `USE_DOCKER`'s image when set.
 
-The deployment options are forwarded to the container. `TLS_PEM_KEY_FILE`,
-`TLS_CA_FILE`, and `LOCAL_ATLAS` are rejected with an error, and `PYTHON` is
-ignored (the container uses its own interpreter). Sharded clusters map the
-mongos ports (27017, 27018).
+The deployment options are forwarded to the container. `TLS_PEM_KEY_FILE`
+and `TLS_CA_FILE` (or their `--tls-pem-key-file` / `--tls-ca-file` flags)
+mount their files into the container and serve them to the deployment, and
+`PYTHON` is ignored (the container uses its own interpreter). `LOCAL_ATLAS`
+is rejected with an error. Sharded clusters map the mongos ports (27017,
+27018).
 
 `MONGODB_VERSION=latest` or `latest-build` forwards the host's AWS
 credentials into the container, which presigns the nightly from the private
@@ -234,12 +236,13 @@ bucket; on GitHub Actions runners `latest` maps to `latest-stable`. Set
 crypt_shared presigns from the same bucket; set `SKIP_CRYPT_SHARED=1` to skip
 it.
 
-The script copies `server.log` and `out.log` to `.evergreen/orchestration/`
-and checks connectivity on 27017 before it returns. The mirrored expansions
-map container paths to host paths; `CRYPT_SHARED_LIB_PATH` is blanked (the
-library exists only in the container), so download it on the host if a suite
-needs it. `SSL=yes` uses the `x509gen` certificates baked into the image at
-build time, so generate them before building.
+The script copies `server.log` and the runner state to
+`.evergreen/orchestration/` and checks connectivity on 27017 before it
+returns, adding TLS arguments when the deployment has TLS enabled. The
+mirrored expansions map container paths to host paths; `CRYPT_SHARED_LIB_PATH`
+is blanked (the library exists only in the container), so download it on the
+host if a suite needs it. `SSL=yes` uses the `x509gen` certificates baked
+into the image at build time, so generate them before building.
 
 Stop the container with the same `--docker` setting you started it with:
 
