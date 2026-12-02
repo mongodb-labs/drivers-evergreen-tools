@@ -298,7 +298,8 @@ def tls_requested(forwarded_args: list[str], config_file: Path) -> bool:
         return "sslParams" in config_file.read_text()
     ssl = os.environ.get("SSL", "")
     if ssl:
-        return ssl != "nossl"
+        # get_options compares the variable case-insensitively.
+        return ssl.lower() != "nossl"
     return "--ssl" in forwarded_args
 
 

@@ -250,6 +250,14 @@ class TestTlsRequested(unittest.TestCase):
         self.assertTrue(run_server.tls_requested(["--ssl"], Path("nope")))
         self.assertFalse(run_server.tls_requested([], Path("nope")))
 
+    def test_ssl_env_case_insensitive(self):
+        # get_options compares the SSL variable case-insensitively, so a
+        # case-variant NOSSL also runs a plain deployment.
+        with mock.patch.dict(os.environ, {"SSL": "NOSSL"}):
+            self.assertFalse(run_server.tls_requested([], Path("nope")))
+        with mock.patch.dict(os.environ, {"SSL": "TRUE"}):
+            self.assertTrue(run_server.tls_requested([], Path("nope")))
+
     def test_tls_cert_options_do_not_enable_tls(self):
         # The certificate options only substitute paths in an already-TLS config.
         env = {"TLS_PEM_KEY_FILE": "/x/server.pem", "TLS_CA_FILE": "/x/ca.pem"}
