@@ -10,20 +10,21 @@ OCSP_ALGORITHM=rsa SERVER_TYPE=valid bash ${DRIVERS_TOOLS}/.evergreen/ocsp/setup
 bash ${DRIVERS_TOOLS}/.evergreen/ocsp/teardown.sh
 ```
 
-The server should typically be run in the background, e.g.
+`setup.sh` starts the responder as a daemon and returns once it is running. Run it as a normal step, before starting MongoDB, e.g.
 
 ```yaml
 run-revoked-delegate-ocsp-server:
   - command: subprocess.exec
     params:
       binary: bash
-      background: true
       env:
         SERVER_TYPE: revoked-delegate
       include_expansions_in_env: [OCSP_ALGORITHM]
       args:
         - ${DRIVERS_TOOLS}/.evergreen/ocsp/setup.sh
 ```
+
+Do not add `background: true`. `setup.sh` already daemonizes the responder, and running the setup concurrently with another `uv` setup in the same checkout can fail during the editable wheel build.
 
 # Generating Test Certificates
 
