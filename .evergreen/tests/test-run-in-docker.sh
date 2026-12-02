@@ -35,19 +35,10 @@ if bash ./run-mongodb.sh start --docker --local-atlas; then
   echo "ERROR: --local-atlas should be rejected with --docker"
   exit 1
 fi
-
-# TLS certificate options mount their files at their host paths, which the
-# container's config references verbatim. The stubbed engine records its args.
-tlsdir=$(mktemp -d)
-touch "$tlsdir/server.pem" "$tlsdir/ca.pem"
-stub_log=$(mktemp)
-printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "$STUB_LOG"\nexit 0\n' > "$stub"
-chmod +x "$stub"
-rm -f "$stub_log"
-out=$(TLS_PEM_KEY_FILE="$tlsdir/server.pem" TLS_CA_FILE="$tlsdir/ca.pem" DOCKER_COMMAND="$stub" STUB_LOG="$stub_log" timeout 120 bash ./run-mongodb.sh start --docker 2>&1 || true)
-grep -q -- "-v $tlsdir/server.pem:$tlsdir/server.pem" "$stub_log" || { echo "ERROR: the TLS pem was not mounted:" >&2; grep "drivers-evergreen-tools:rhel8" "$stub_log" | tail -1 >&2; exit 1; }
-grep -q -- "-v $tlsdir/ca.pem:$tlsdir/ca.pem" "$stub_log" || { echo "ERROR: the TLS ca was not mounted"; exit 1; }
-rm -rf "$tlsdir" "$stub_log"
+if bash ./run-mongodb.sh start --docker --existing-binaries-dir /tmp/server; then
+  echo "ERROR: --existing-binaries-dir should be rejected with --docker"
+  exit 1
+fi
 
 # USE_DOCKER selects the default image.
 USE_DOCKER=1 bash ./run-mongodb.sh start
@@ -85,9 +76,12 @@ test "$shards" -ge 1 || { echo "ERROR: listShards returned no shards (addShard n
 bash ./run-mongodb.sh stop --docker
 
 # A bare --docker defers to USE_DOCKER for the image. The stubbed engine starts
-# no container, so the assertions read only the launcher's output.
+# no container, so the assertions read the launcher's output and the stubbed
+# engine's recorded args.
 stub="$DRIVERS_TOOLS/.evergreen/docker/engine-stub"
-printf '#!/usr/bin/env bash\nexit 0\n' > "$stub"
+stub_log=$(mktemp)
+export STUB_LOG="$stub_log"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "$STUB_LOG"\nexit 0\n' > "$stub"
 chmod +x "$stub"
 out=$(USE_DOCKER=rhel8 DOCKER_COMMAND="$stub" timeout 120 bash ./run-mongodb.sh start --docker 2>&1 || true)
 if ! echo "$out" | grep -q "Starting server in the rhel8 container"; then
@@ -102,6 +96,23 @@ if ! echo "$out" | grep -q "Starting server in the ubuntu22.04 container"; then
   exit 1
 fi
 
+# TLS certificate options mount their files at their host paths, which the
+# container's config references verbatim.
+tlsdir=$(mktemp -d)
+touch "$tlsdir/server.pem" "$tlsdir/ca.pem"
+: > "$stub_log"
+TLS_PEM_KEY_FILE="$tlsdir/server.pem" TLS_CA_FILE="$tlsdir/ca.pem" DOCKER_COMMAND="$stub" timeout 120 bash ./run-mongodb.sh start --docker > /dev/null 2>&1 || true
+grep -q -- "-v $tlsdir/server.pem:$tlsdir/server.pem" "$stub_log" || { echo "ERROR: the TLS pem was not mounted"; exit 1; }
+grep -q -- "-v $tlsdir/ca.pem:$tlsdir/ca.pem" "$stub_log" || { echo "ERROR: the TLS ca was not mounted"; exit 1; }
+rm -rf "$tlsdir"
+
+# --help prints usage without running lifecycle actions.
+: > "$stub_log"
+out=$(DOCKER_COMMAND="$stub" timeout 60 bash ./run-mongodb.sh stop --docker --help 2>&1) && rc=0 || rc=$?
+test "$rc" -eq 0 || { echo "ERROR: stop --docker --help exited $rc"; exit 1; }
+echo "$out" | grep -qi usage || { echo "ERROR: stop --docker --help printed no usage"; exit 1; }
+test ! -s "$stub_log" || { echo "ERROR: stop --docker --help called the engine"; exit 1; }
+
 # The env-driven run-server.sh entry point maps TARGET_IMAGE to the image.
 out=$(TARGET_IMAGE=rhel8 DOCKER_COMMAND="$stub" timeout 120 bash docker/run-server.sh 2>&1 || true)
 if ! echo "$out" | grep -q "Starting server in the rhel8 container"; then
@@ -109,7 +120,7 @@ if ! echo "$out" | grep -q "Starting server in the rhel8 container"; then
   echo "$out" >&2
   exit 1
 fi
-rm -f "$stub"
+rm -f "$stub" "$stub_log"
 
 popd > /dev/null
 make -C ${DRIVERS_TOOLS} test
