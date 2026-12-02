@@ -323,12 +323,17 @@ def check_extra_args(forwarded_args: list[str], config_file: Path) -> str:
     return extra
 
 
+def _mongosh_installed(bin_dir: Path) -> bool:
+    """Whether the shell is present, under the POSIX or the Windows name."""
+    return (bin_dir / "mongosh").is_file() or (bin_dir / "mongosh.exe").is_file()
+
+
 def bootstrap_mongosh() -> None:
     """Install the shell with mongosh_dl when missing, so the connectivity
     check does not resolve a download for the host distro.
     """
     bin_dir = Path(os.environ.get("MONGODB_BINARIES") or DRIVERS_TOOLS / "mongodb/bin")
-    if (bin_dir / "mongosh").is_file():
+    if _mongosh_installed(bin_dir):
         return
     subprocess.run(
         [
@@ -338,16 +343,17 @@ def bootstrap_mongosh() -> None:
             "python",
             "mongosh_dl.py",
             "--out",
-            str(bin_dir.parent),
+            str(bin_dir),
+            # The archive extracts to <root>/bin/mongosh.
             "--strip-path-components",
-            "1",
+            "2",
             "--retries",
             "5",
         ],
         cwd=str(DRIVERS_TOOLS / ".evergreen"),
         check=False,
     )
-    if not (bin_dir / "mongosh").is_file():
+    if not _mongosh_installed(bin_dir):
         die("could not install mongosh for the connectivity check.")
 
 

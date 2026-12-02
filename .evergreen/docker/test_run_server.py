@@ -6,6 +6,7 @@ fail silently.
 import contextlib
 import io
 import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -292,6 +293,57 @@ class TestCheckExtraArgs(unittest.TestCase):
             run_server.check_extra_args(["--require-api-version"], Path("nope")),
             " --apiVersion 1",
         )
+
+
+class TestBootstrapMongosh(unittest.TestCase):
+    def setUp(self):
+        self.bin_dir = Path(tempfile.mkdtemp()) / "custom-binaries"
+        self.bin_dir.mkdir()
+        self.environ = mock.patch.dict(
+            os.environ, {"MONGODB_BINARIES": str(self.bin_dir)}
+        )
+        self.environ.start()
+        self.run = mock.patch.object(run_server.subprocess, "run")
+        self.run.start()
+
+    def tearDown(self):
+        self.run.stop()
+        self.environ.stop()
+        shutil.rmtree(self.bin_dir.parent, ignore_errors=True)
+
+    def test_installs_into_the_configured_directory(self):
+        # The download extracts <root>/bin/mongosh, so --out is the binaries
+        # directory itself and two components come off the member paths.
+        def install(*args, **kwargs):
+            (self.bin_dir / "mongosh").touch()
+
+        run_server.subprocess.run.side_effect = install
+        run_server.bootstrap_mongosh()
+        (args, kwargs) = run_server.subprocess.run.call_args
+        argv = args[0]
+        self.assertEqual(argv[argv.index("--out") + 1], str(self.bin_dir))
+        self.assertEqual(argv[argv.index("--strip-path-components") + 1], "2")
+        self.assertEqual(kwargs["cwd"], str(run_server.DRIVERS_TOOLS / ".evergreen"))
+
+    def test_skips_when_installed(self):
+        (self.bin_dir / "mongosh").touch()
+        run_server.bootstrap_mongosh()
+        run_server.subprocess.run.assert_not_called()
+
+    def test_recognizes_windows_executable(self):
+        # The Windows download names the executable mongosh.exe, so the
+        # check must recognize it.
+        (self.bin_dir / "mongosh.exe").touch()
+        run_server.bootstrap_mongosh()
+        run_server.subprocess.run.assert_not_called()
+
+    def test_windows_download_counts_as_installed(self):
+        # A download that produces only mongosh.exe is still a success.
+        def produce_exe(*args, **kwargs):
+            (self.bin_dir / "mongosh.exe").touch()
+
+        run_server.subprocess.run.side_effect = produce_exe
+        run_server.bootstrap_mongosh()
 
 
 class TestAbsolutizeTlsCertPaths(unittest.TestCase):
