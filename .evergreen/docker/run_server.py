@@ -12,6 +12,7 @@ env-driven form).
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import shlex
@@ -301,20 +302,26 @@ def tls_requested(forwarded_args: list[str], config_file: Path) -> bool:
     return "--ssl" in forwarded_args
 
 
+def tls_ca_file(forwarded_args: list[str], config_file: Path) -> str:
+    """The CA for the connectivity check: the caller's, the selected
+    config's own, or x509gen's.
+    """
+    if not tls_requested(forwarded_args, config_file):
+        return ""
+    ca = os.environ.get("TLS_CA_FILE", "")
+    if not ca and config_file.is_file():
+        # The config's token stands for this checkout's path.
+        params = json.loads(config_file.read_text()).get("sslParams", {})
+        ca = params.get("sslCAFile", "")
+        ca = ca.replace("ABSOLUTE_PATH_REPLACEMENT_TOKEN", str(DRIVERS_TOOLS))
+    return ca or f"{DRIVERS_TOOLS}/.evergreen/x509gen/ca.pem"
+
+
 def check_extra_args(forwarded_args: list[str], config_file: Path) -> str:
-    """The mongosh arguments for the connectivity check: TLS when the
-    deployment uses it, and the API version when the server requires one.
+    """The extra mongosh arguments for the connectivity check: the API
+    version when the server requires one.
     """
     extra = ""
-    if tls_requested(forwarded_args, config_file):
-        # The caller's own CA verifies their certificate chain; x509gen's
-        # verifies the baked-in one.
-        ca = (
-            os.environ.get("TLS_CA_FILE", "")
-            or _flag_value("--tls-ca-file", forwarded_args)
-            or f"{DRIVERS_TOOLS}/.evergreen/x509gen/ca.pem"
-        )
-        extra = f"--tls --tlsCAFile {ca} --tlsAllowInvalidHostnames"
     if (
         os.environ.get("REQUIRE_API_VERSION")
         or "--require-api-version" in forwarded_args
@@ -366,6 +373,7 @@ def verify_connection(forwarded_args: list[str], config_file: Path) -> None:
         os.environ,
         MONGODB_URI=uri,
         MONGOSH_EXTRA_ARGS=check_extra_args(forwarded_args, config_file),
+        MONGOSH_TLS_CA_FILE=tls_ca_file(forwarded_args, config_file),
     )
     result = subprocess.run(
         ["bash", str(DRIVERS_TOOLS / ".evergreen/check-connection.sh")],
@@ -518,6 +526,9 @@ def resolve_image(args: list[str], env: dict) -> tuple[str, list[str]]:
 
 
 def start(image: str, forwarded_args: list[str]) -> None:
+    # A Windows host path cannot be a mount target for the Linux image.
+    if sys.platform in ("win32", "cygwin", "msys"):
+        die("--docker does not support Windows hosts.")
     engine = engine_command()
     require_daemon(engine)
 

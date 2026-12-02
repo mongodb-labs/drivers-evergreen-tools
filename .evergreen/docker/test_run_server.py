@@ -274,14 +274,6 @@ class TestCheckExtraArgs(unittest.TestCase):
 
     tearDown = setUp
 
-    def test_tls_args(self):
-        self.assertEqual(
-            run_server.check_extra_args([], self.ssl_config),
-            f"--tls --tlsCAFile {run_server.DRIVERS_TOOLS}/.evergreen/x509gen/ca.pem"
-            " --tlsAllowInvalidHostnames",
-        )
-        self.assertEqual(run_server.check_extra_args([], Path("nope")), "")
-
     def test_api_version(self):
         # The server rejects commands without an API version when the
         # deployment enables requireApiVersion.
@@ -293,6 +285,59 @@ class TestCheckExtraArgs(unittest.TestCase):
             run_server.check_extra_args(["--require-api-version"], Path("nope")),
             " --apiVersion 1",
         )
+
+
+class TestTlsCaFile(unittest.TestCase):
+    def setUp(self):
+        for var in ("SSL", "TLS_CA_FILE"):
+            os.environ.pop(var, None)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.ssl_config = Path(self.tmp.name) / "basic-ssl.json"
+        self.ssl_config.write_text('{"sslParams": {}}')
+
+    tearDown = setUp
+
+    def test_no_tls_no_ca(self):
+        self.assertEqual(run_server.tls_ca_file([], Path("nope")), "")
+
+    def test_caller_ca(self):
+        # get_orchestration_data substitutes the caller's CA into the config.
+        with mock.patch.dict(os.environ, {"TLS_CA_FILE": "/my certs/ca.pem"}):
+            self.assertEqual(
+                run_server.tls_ca_file([], self.ssl_config), "/my certs/ca.pem"
+            )
+
+    def test_config_ca(self):
+        # The ocsp family's configs anchor on their own committed CA, not
+        # x509gen's.
+        config = Path(self.tmp.name) / "ocsp.json"
+        config.write_text(
+            '{"sslParams": {"sslCAFile":'
+            ' "ABSOLUTE_PATH_REPLACEMENT_TOKEN/.evergreen/ocsp/rsa/ca.pem"}}'
+        )
+        self.assertEqual(
+            run_server.tls_ca_file([], config),
+            f"{run_server.DRIVERS_TOOLS}/.evergreen/ocsp/rsa/ca.pem",
+        )
+
+    def test_x509gen_fallback(self):
+        self.assertEqual(
+            run_server.tls_ca_file([], self.ssl_config),
+            f"{run_server.DRIVERS_TOOLS}/.evergreen/x509gen/ca.pem",
+        )
+
+
+class TestStartWindowsReject(unittest.TestCase):
+    def test_windows_host_rejected(self):
+        # A Windows host path cannot be a Linux container mount target.
+        with mock.patch.object(run_server.sys, "platform", "win32"), mock.patch.object(
+            run_server, "engine_command", return_value=["engine"]
+        ), mock.patch.object(run_server, "require_daemon"), mock.patch.object(
+            run_server, "build_image"
+        ):
+            with self.assertRaises(SystemExit) as cm:
+                run_server.start("ubuntu22.04", [])
+        self.assertIn("Windows", str(cm.exception))
 
 
 class TestBootstrapMongosh(unittest.TestCase):
