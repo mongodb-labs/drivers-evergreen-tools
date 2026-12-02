@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Tuple, Union
@@ -107,6 +108,29 @@ def _pin_digest(pin_dir: Path) -> str:
     return digest.hexdigest()[:8]
 
 
+# npm failures worth retrying: a reset or refused connection, a DNS hiccup, a
+# gateway error. Anything else, such as a bad package reference or a failed
+# integrity check, points at the pin and must surface on the first attempt.
+_TRANSIENT_NPM_ERRORS = (
+    "ECONNRESET",
+    "ECONNREFUSED",
+    "EAI_AGAIN",
+    "ENOTFOUND",
+    "ETIMEDOUT",
+    "E500",
+    "E502",
+    "E503",
+    "E504",
+)
+_NPM_CI_ATTEMPTS = 3
+_NPM_CI_RETRY_DELAY = 5
+
+
+def _is_transient_npm_error(message: str) -> bool:
+    """Whether an npm failure is a network error worth retrying."""
+    return any(code in message for code in _TRANSIENT_NPM_ERRORS)
+
+
 def _npm_ci(install_dir: Path) -> Optional[str]:
     """Install a pin set's lockfile in install_dir.
 
@@ -116,33 +140,88 @@ def _npm_ci(install_dir: Path) -> Optional[str]:
     instead of quietly re-resolving. --engine-strict turns the dependency tree's
     engines ranges into errors instead of warnings, so npm decides whether the Node on
     PATH will do. Output is captured, not silenced, so that reason reaches the caller.
+
+    A transient network error is retried. npm's own retries can be exhausted by a
+    connection that keeps resetting; a fresh attempt is enough to get past it.
     """
     npm = shutil.which("npm")
     if npm is None:
         return "npm was not found on PATH"
     args = ["ci", "--loglevel=error", "--engine-strict"]
-    try:
-        if PLATFORM == "win32":
-            # .cmd files require shell=True on Windows; pass as string to avoid quoting issues.
-            subprocess.run(
-                f'"{npm}" {" ".join(args)}',
-                cwd=str(install_dir),
-                check=True,
-                shell=True,
-                capture_output=True,
-                text=True,
+    for attempt in range(1, _NPM_CI_ATTEMPTS + 1):
+        try:
+            if PLATFORM == "win32":
+                # .cmd files require shell=True on Windows; pass as string to avoid quoting issues.
+                subprocess.run(
+                    f'"{npm}" {" ".join(args)}',
+                    cwd=str(install_dir),
+                    check=True,
+                    shell=True,
+                    capture_output=True,
+                    text=True,
+                )
+            else:
+                subprocess.run(
+                    [npm, *args],
+                    cwd=str(install_dir),
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+            return None
+        except subprocess.CalledProcessError as exc:
+            error = (exc.stderr or exc.stdout or str(exc)).strip()
+            if attempt == _NPM_CI_ATTEMPTS or not _is_transient_npm_error(error):
+                return error
+            delay = _NPM_CI_RETRY_DELAY * attempt
+            LOGGER.warning(
+                "npm ci failed with a transient network error, retrying in "
+                f"{delay}s (attempt {attempt}/{_NPM_CI_ATTEMPTS}): {error}"
             )
-        else:
-            subprocess.run(
-                [npm, *args],
-                cwd=str(install_dir),
-                check=True,
-                capture_output=True,
-                text=True,
-            )
-    except subprocess.CalledProcessError as exc:
-        return (exc.stderr or exc.stdout or str(exc)).strip()
+            time.sleep(delay)
     return None
+
+
+def _git_bash() -> Optional[str]:
+    """The bash shipped with Git, or None when Git cannot provide one.
+
+    git --exec-path points inside the Git installation, and bin/bash.exe sits at
+    the installation root. Using it avoids the WSL launcher in System32, which a
+    bare "bash" can resolve to on Windows.
+    """
+    git = shutil.which("git")
+    if git is None:
+        return None
+    try:
+        exec_path = subprocess.run(
+            [git, "--exec-path"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+    except (subprocess.CalledProcessError, OSError):
+        return None
+    if not exec_path:
+        return None
+    for parent in Path(exec_path).parents:
+        candidate = parent / "bin" / "bash.exe"
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def _bash() -> str:
+    """The bash executable to run shell scripts with.
+
+    On Windows a bare "bash" can resolve to the WSL launcher in System32, which
+    exits at once when no distribution is installed. Prefer Git Bash there: it is
+    the shell the GitHub Actions runner uses and is present wherever git is.
+    """
+    if PLATFORM == "win32":
+        git_bash = _git_bash()
+        if git_bash is not None:
+            return git_bash
+    return shutil.which("bash") or "bash"
 
 
 def _install_node() -> bool:
@@ -150,7 +229,7 @@ def _install_node() -> bool:
     install_node_script = DRIVERS_TOOLS / ".evergreen" / "install-node.sh"
     LOGGER.info(f"Installing Node using {install_node_script}...")
     try:
-        subprocess.run(["bash", str(install_node_script)], check=True)
+        subprocess.run([_bash(), str(install_node_script)], check=True)
     except subprocess.CalledProcessError as exc:
         LOGGER.warning(f"Failed to install Node using {install_node_script}: {exc}")
         return False

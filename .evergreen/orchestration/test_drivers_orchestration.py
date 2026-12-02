@@ -4,6 +4,7 @@ python -m unittest test_drivers_orchestration -v
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -350,6 +351,91 @@ class TestMongodbRunnerHost(unittest.TestCase):
         self.assertEqual(config["host"], "localhost")
         self.assertEqual(config["shards"][0]["host"], "127.0.0.1")
         self.assertNotIn("host", config["shards"][1])
+
+
+class TestNpmCi(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.install_dir = Path(self._tmp.name)
+        unittest.mock.patch.object(
+            mongodb_runner.shutil, "which", return_value="/fake/npm"
+        ).start()
+        self.sleep = unittest.mock.patch.object(mongodb_runner.time, "sleep").start()
+        self.addCleanup(unittest.mock.patch.stopall)
+
+    @staticmethod
+    def _failure(stderr):
+        return subprocess.CalledProcessError(1, ["npm"], stderr=stderr)
+
+    def test_retries_a_transient_error(self):
+        with unittest.mock.patch.object(
+            mongodb_runner.subprocess,
+            "run",
+            side_effect=[self._failure("npm error code ECONNRESET"), None],
+        ) as run:
+            self.assertIsNone(mongodb_runner._npm_ci(self.install_dir))
+        self.assertEqual(run.call_count, 2)
+        self.sleep.assert_called_once()
+
+    def test_does_not_retry_a_broken_pin(self):
+        error = "npm error code E404"
+        with unittest.mock.patch.object(
+            mongodb_runner.subprocess, "run", side_effect=[self._failure(error)]
+        ) as run:
+            self.assertEqual(mongodb_runner._npm_ci(self.install_dir), error)
+        self.assertEqual(run.call_count, 1)
+        self.sleep.assert_not_called()
+
+    def test_returns_the_error_when_retries_are_exhausted(self):
+        error = "npm error code ETIMEDOUT"
+        with unittest.mock.patch.object(
+            mongodb_runner.subprocess, "run", side_effect=self._failure(error)
+        ) as run:
+            self.assertEqual(mongodb_runner._npm_ci(self.install_dir), error)
+        self.assertEqual(run.call_count, mongodb_runner._NPM_CI_ATTEMPTS)
+
+
+class TestBash(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name) / "Git"
+        self.git_bash = self.root / "bin" / "bash.exe"
+        self.git_bash.parent.mkdir(parents=True)
+        self.git_bash.write_text("")
+        self.exec_path = self.root / "mingw64" / "libexec" / "git-core"
+        self.exec_path.mkdir(parents=True)
+
+    def test_windows_prefers_the_bash_shipped_with_git(self):
+        def which(name):
+            return {
+                "git": str(self.root / "cmd" / "git.exe"),
+                "bash": r"C:\Windows\System32\bash.exe",
+            }.get(name)
+
+        with unittest.mock.patch.object(
+            mongodb_runner, "PLATFORM", "win32"
+        ), unittest.mock.patch.object(
+            mongodb_runner.shutil, "which", side_effect=which
+        ), unittest.mock.patch.object(
+            mongodb_runner.subprocess,
+            "run",
+            return_value=SimpleNamespace(stdout=str(self.exec_path)),
+        ):
+            self.assertEqual(mongodb_runner._bash(), str(self.git_bash))
+
+    def test_falls_back_to_bash_on_path_without_git(self):
+        with unittest.mock.patch.object(
+            mongodb_runner, "PLATFORM", "win32"
+        ), unittest.mock.patch.object(
+            mongodb_runner.shutil,
+            "which",
+            side_effect=lambda name: "/opt/homebrew/bin/bash"
+            if name == "bash"
+            else None,
+        ):
+            self.assertEqual(mongodb_runner._bash(), "/opt/homebrew/bin/bash")
 
 
 if __name__ == "__main__":
