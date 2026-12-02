@@ -289,18 +289,15 @@ def mirror_files(engine: list[str]) -> None:
 
 
 def tls_requested(forwarded_args: list[str], config_file: Path) -> bool:
-    """Whether the container deployment expects TLS connections, following the
-    container's precedence: SSL overrides --ssl, while TLS certificate options
-    and an explicitly selected orchestration config enable TLS themselves.
+    """Whether the deployment expects TLS connections, with the explicit
+    config deciding first, as get_orchestration_data's file selection does.
     """
+    if config_file.is_file():
+        return "sslParams" in config_file.read_text()
     ssl = os.environ.get("SSL", "")
     if ssl:
         return ssl != "nossl"
-    if "--ssl" in forwarded_args:
-        return True
-    if tls_cert_files(forwarded_args, os.environ):
-        return True
-    return config_file.is_file() and "sslParams" in config_file.read_text()
+    return "--ssl" in forwarded_args
 
 
 def verify_connection(forwarded_args: list[str], config_file: Path) -> None:
@@ -463,6 +460,9 @@ def start(image: str, forwarded_args: list[str]) -> None:
     # Reject unsupported combinations, env or flag form.
     if os.environ.get("LOCAL_ATLAS") or "--local-atlas" in forwarded_args:
         die("LOCAL_ATLAS is not supported with --docker.")
+    # The host's binaries match the host distro, not the container image.
+    if _flag_value("--existing-binaries-dir", forwarded_args):
+        die("--existing-binaries-dir is not supported with --docker.")
     # Sharded clusters run through the same flow (DRIVERS-3748).
     load_balancer = (
         bool(os.environ.get("LOAD_BALANCER")) or "--load-balancer" in forwarded_args
@@ -589,6 +589,10 @@ def main(argv: list[str] | None = None) -> None:
             file=sys.stderr,
         )
         sys.exit(1)
+    # Help must not run lifecycle actions.
+    if "-h" in forwarded_args or "--help" in forwarded_args:
+        print(USAGE)
+        return
     image, forwarded_args = resolve_image(forwarded_args, os.environ)
     if action == "start":
         start(image, forwarded_args)

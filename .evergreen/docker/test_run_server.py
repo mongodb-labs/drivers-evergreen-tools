@@ -3,14 +3,14 @@ parsing, the port maps, and the env and credential forwarding policies that
 fail silently.
 """
 
+import contextlib
+import io
 import os
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import run_server
 
 
@@ -238,29 +238,41 @@ class TestTlsRequested(unittest.TestCase):
 
     tearDown = setUp
 
-    def test_env_overrides_flag(self):
+    def test_explicit_config_overrides_env_and_flag(self):
+        # An explicit config decides before the SSL variable and the --ssl flag.
         with mock.patch.dict(os.environ, {"SSL": "nossl"}):
-            self.assertFalse(run_server.tls_requested(["--ssl"], self.ssl_config))
+            self.assertTrue(run_server.tls_requested([], self.ssl_config))
         with mock.patch.dict(os.environ, {"SSL": "yes"}):
-            self.assertTrue(run_server.tls_requested([], Path("nope")))
+            self.assertFalse(run_server.tls_requested(["--ssl"], self.plain_config))
 
     def test_flag(self):
         self.assertTrue(run_server.tls_requested(["--ssl"], Path("nope")))
         self.assertFalse(run_server.tls_requested([], Path("nope")))
 
-    def test_tls_cert_options(self):
-        # Supplying the server's own certificate enables TLS.
+    def test_tls_cert_options_do_not_enable_tls(self):
+        # The certificate options only substitute paths in an already-TLS config.
         env = {"TLS_PEM_KEY_FILE": "/x/server.pem", "TLS_CA_FILE": "/x/ca.pem"}
         with mock.patch.dict(os.environ, env):
+            self.assertFalse(run_server.tls_requested([], Path("nope")))
+        with mock.patch.dict(os.environ, {"SSL": "yes"}):
             self.assertTrue(run_server.tls_requested([], Path("nope")))
-        self.assertTrue(
-            run_server.tls_requested(["--tls-pem-key-file=/x/server.pem"], Path("nope"))
-        )
 
     def test_orchestration_config(self):
         # An explicitly selected config can enable TLS itself.
         self.assertTrue(run_server.tls_requested([], self.ssl_config))
         self.assertFalse(run_server.tls_requested([], self.plain_config))
+
+
+class TestMainHelp(unittest.TestCase):
+    def test_help_does_not_dispatch(self):
+        # --help must not run lifecycle actions.
+        with mock.patch.object(run_server, "stop") as stop, mock.patch.object(
+            run_server, "start"
+        ) as start, contextlib.redirect_stdout(io.StringIO()) as stdout:
+            run_server.main(["run_server.py", "stop", "--docker", "--help"])
+        stop.assert_not_called()
+        start.assert_not_called()
+        self.assertIn("usage", stdout.getvalue().lower())
 
 
 class TestTlsCertFiles(unittest.TestCase):

@@ -546,6 +546,14 @@ class TestDockerDispatch(unittest.TestCase):
                 drivers_orchestration.main()
         start.assert_not_called()
 
+    def test_help_does_not_dispatch(self):
+        # --help must not run lifecycle actions.
+        with mock.patch.object(run_server, "stop") as stop, mock.patch.object(
+            sys, "argv", ["prog", "stop", "--docker", "--help"]
+        ):
+            drivers_orchestration.main()
+        stop.assert_not_called()
+
     def test_native_flow_untouched_without_docker(self):
         with mock.patch.object(sys, "argv", ["prog", "run"]), mock.patch.object(
             drivers_orchestration, "run"

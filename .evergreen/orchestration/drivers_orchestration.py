@@ -987,6 +987,10 @@ def _run_docker(command: str, argv: list[str]) -> None:
     """Run the container flow: docker/run_server.py owns the image build, the
     detached run, the wait, the log mirror, and the connectivity check."""
     run_server = _run_server()
+    # Help must not run lifecycle actions.
+    if "-h" in argv or "--help" in argv:
+        print(run_server.USAGE)
+        return
     image, forwarded = run_server.resolve_image(argv, os.environ)
     if command == "stop":
         run_server.stop()
