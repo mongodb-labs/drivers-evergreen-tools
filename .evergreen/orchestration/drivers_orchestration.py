@@ -26,7 +26,6 @@ from pathlib import Path, PureWindowsPath
 import psutil
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import otel
 from mongodb_runner import _mongodb_runner_supported, start_mongodb_runner
 from otel import (
     OTEL_DIR_NAME,
@@ -978,12 +977,8 @@ def _run_server():
 
 def _docker_requested(argv: list[str]) -> bool:
     """Whether the caller asked for the container flow: the --docker flag
-    (docker/run_server.docker_requested is the single parser), USE_DOCKER, or
-    OTEL on a non-Linux host (the file exporter needs a Linux server)."""
-    if _run_server().docker_requested(argv, os.environ):
-        return True
-    otel_requested = "--otel" in argv or os.environ.get("OTEL")
-    return bool(otel_requested) and otel.PLATFORM != "linux"
+    (docker/run_server.docker_requested is the single parser) or USE_DOCKER."""
+    return _run_server().docker_requested(argv, os.environ)
 
 
 def _run_docker(command: str, argv: list[str]) -> None:
@@ -1005,12 +1000,6 @@ def main():
         # nested docker flow would mean docker-in-docker.
         if os.environ.get("DOCKER_RUNNING"):
             raise ValueError("--docker is not supported inside the container")
-        # The OTEL auto-switch: the file exporter needs a Linux server.
-        if ("--otel" in argv or os.environ.get("OTEL")) and otel.PLATFORM != "linux":
-            print(
-                "OTEL requires a Linux server; running in docker mode instead.",
-                file=sys.stderr,
-            )
         _run_docker(command, argv)
         return
     if command == "run":

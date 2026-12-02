@@ -20,7 +20,7 @@ set -eu
 #   INSTALL_LEGACY_SHELL   Set to a non-empty string to install the legacy mongo shell.
 #   TLS_PEM_KEY_FILE       Set a .pem file that contains the TLS certificate and key for the server
 #   TLS_CA_FILE            Set a .pem file that contains the root certificate chain for the server
-#   OTEL                   Set to a non-empty string to enable the OpenTelemetry file exporter on every mongod/mongos (requires MongoDB 9.0+ and a Linux server; non-Linux hosts are switched to docker mode automatically; stop with the same setting; exports OTEL_TRACE_DIR through mo-expansion). See .evergreen/orchestration/README.md.
+#   OTEL                   Set to a non-empty string to enable the OpenTelemetry file exporter on every mongod/mongos (requires MongoDB 9.0+; exports OTEL_TRACE_DIR via mo-expansion). See .evergreen/orchestration/README.md.
 #
 # Pass --docker [image], or set USE_DOCKER, to run the server in a container
 # instead of on this host. The image names a directory under .evergreen/docker
@@ -38,9 +38,9 @@ fi
 action="$1"
 shift
 
-# drivers-orchestration owns the flag parsing (--docker [image], USE_DOCKER,
-# the OTEL auto-switch) and the dispatch; this launcher ensures the runtime
-# (uv, the refreshed CLIs) and the paths. --package drivers-orchestration
+# drivers-orchestration owns the flag parsing (--docker [image], USE_DOCKER)
+# and the dispatch; this launcher ensures the runtime (uv, the refreshed CLIs)
+# and the paths. --package drivers-orchestration
 # syncs that member's dependencies (psutil, mongo-orchestration): the
 # workspace root is virtual and its own environment installs none of them.
 case "$action" in

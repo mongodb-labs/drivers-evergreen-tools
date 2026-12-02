@@ -1668,24 +1668,12 @@ buildvariants:
           - "test-drivers-tools-archive"
           - "test-ensure-uv"
           - "test-cli-full"
+          - "test-otel"
           - "test-mongodb-runner-full"
           - "test-happy-eyeballs"
           - "test-ocsp"
           - "test-8.0-standalone-require-api"
           - "test-legacy-versions"
-    # test-otel runs on the Linux and macOS legs only (no Windows).
-    - if:
-        auth: "auth"
-        ssl: "nossl"
-        os-fully-featured: "rhel8"
-      then:
-        add_tasks: ["test-otel"]
-    - if:
-        auth: "auth"
-        ssl: "nossl"
-        os-fully-featured: "macos-15-amd64"
-      then:
-        add_tasks: ["test-otel"]
 
 - matrix_name: "tests-os-requires-50"
   matrix_spec: {"os-requires-50": "*", auth: "*", ssl: "*" }

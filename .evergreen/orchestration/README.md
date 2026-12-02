@@ -33,14 +33,9 @@ environment variable.)
 
 This requires MongoDB 9.0+ (the setParameters do not exist on older servers)
 and a locally orchestrated cluster: the file exporter has no wire protocol,
-so the test runner must share a filesystem with the server processes. It also
-requires a Linux server; on a non-Linux host, `run-mongodb.sh` switches to
-docker mode automatically (through `OTEL` or the `--otel` flag), and a direct
-`drivers-orchestration run` with `OTEL` is rejected.
-Orchestration fails fast if `OTEL` is combined with `LOCAL_ATLAS`
-(`--local-atlas`), an explicitly sub-9.0 version string, or `DOCKER_RUNNING`
-without a shared trace directory. `run-mongodb.sh --docker [image]` mounts
-`$DRIVERS_TOOLS/otel` from the host, so `OTEL=1` works there as well.
+so the test runner must share a filesystem with the server processes.
+Orchestration fails fast if `OTEL` is combined with `DOCKER_RUNNING`,
+`LOCAL_ATLAS` (`--local-atlas`), or an explicitly sub-9.0 version string.
 The authoritative version gate probes the `mongod` binary that will
 actually run (right after it is downloaded or copied, before the
 deployment), so version aliases such as `rapid` are accepted as soon as
@@ -65,10 +60,8 @@ $DRIVERS_TOOLS/otel/          <- exported as OTEL_TRACE_DIR
 
 `OTEL_TRACE_DIR` is written to `mo-expansion.sh` / `mo-expansion.yml`
 alongside `MONGODB_URI` (as an empty value when `OTEL` is not enabled, so a
-stale value from an earlier opt-in run is always overwritten). Under
-`run-mongodb.sh --docker`, the mirrored expansions point `OTEL_TRACE_DIR` at
-the host's `$DRIVERS_TOOLS/otel`, which shares the container's export
-directory. Driver test suites should:
+stale value from an earlier opt-in run is always overwritten). Driver test
+suites should:
 
 - Skip the prose test when `OTEL_TRACE_DIR` is unset or empty (this covers
   every environment that did not opt in).

@@ -18,7 +18,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "docker"))
 import drivers_orchestration
 import mongodb_runner
-import otel
 import run_server
 from otel import (
     OTEL_EXTERNAL_TRACING_JSON,
@@ -231,12 +230,6 @@ def make_opts(**kwargs):
 class TestValidateOtelOpts(unittest.TestCase):
     def setUp(self):
         os.environ.pop("DOCKER_RUNNING", None)
-        os.environ.pop("OTEL_TRACE_DIR_SHARED", None)
-        # The suite must not depend on the host OS: default to linux (the
-        # platform gate passes); the non-Linux tests override to darwin.
-        platform_patch = mock.patch.object(otel, "PLATFORM", "linux")
-        platform_patch.start()
-        self.addCleanup(platform_patch.stop)
 
     tearDown = setUp
 
@@ -283,43 +276,6 @@ class TestValidateOtelOpts(unittest.TestCase):
         os.environ["DOCKER_RUNNING"] = "true"
         with self.assertRaisesRegex(ValueError, "DOCKER_RUNNING"):
             validate_otel_opts(make_opts())
-
-    def test_docker_running_allowed_with_shared_trace_dir(self):
-        os.environ["DOCKER_RUNNING"] = "true"
-        os.environ["OTEL_TRACE_DIR_SHARED"] = "1"
-        validate_otel_opts(make_opts())
-
-    def test_shared_trace_dir_does_not_bypass_other_gates(self):
-        os.environ["DOCKER_RUNNING"] = "true"
-        os.environ["OTEL_TRACE_DIR_SHARED"] = "1"
-        with self.assertRaisesRegex(ValueError, "local-atlas"):
-            validate_otel_opts(make_opts(local_atlas=True))
-        with self.assertRaisesRegex(ValueError, "9.0"):
-            validate_otel_opts(make_opts(version="8.0"))
-
-    def test_shared_trace_dir_is_noop_without_docker_running(self):
-        os.environ["OTEL_TRACE_DIR_SHARED"] = "1"
-        validate_otel_opts(make_opts())
-
-    def test_non_linux_native_rejected(self):
-        # The OTel file exporter needs a Linux server; on a non-Linux host,
-        # run it in a container instead.
-        with mock.patch.object(otel, "PLATFORM", "darwin"):
-            with self.assertRaisesRegex(ValueError, "Linux server"):
-                validate_otel_opts(make_opts())
-
-    def test_non_linux_shared_container_allowed(self):
-        os.environ["DOCKER_RUNNING"] = "true"
-        os.environ["OTEL_TRACE_DIR_SHARED"] = "1"
-        with mock.patch.object(otel, "PLATFORM", "darwin"):
-            validate_otel_opts(make_opts())
-
-    def test_platform_gate_runs_after_other_gates(self):
-        with mock.patch.object(otel, "PLATFORM", "darwin"):
-            with self.assertRaisesRegex(ValueError, "local-atlas"):
-                validate_otel_opts(make_opts(local_atlas=True))
-            with self.assertRaisesRegex(ValueError, "9.0"):
-                validate_otel_opts(make_opts(version="8.0"))
 
     def test_local_atlas_rejected(self):
         with self.assertRaisesRegex(ValueError, "local-atlas"):
@@ -550,10 +506,9 @@ class TestHandleDockerConfigWipesStaleDbPaths(unittest.TestCase):
 
 
 class TestDockerDispatch(unittest.TestCase):
-    """--docker / USE_DOCKER / the OTEL auto-switch on a non-Linux host route
-    main() into the docker flow (docker/run_server.py), which owns the image
-    parsing and the container lifecycle. The native orchestration flow is
-    untouched.
+    """--docker / USE_DOCKER route main() into the docker flow
+    (docker/run_server.py), which owns the image parsing and the container
+    lifecycle. The native orchestration flow is untouched.
     """
 
     def setUp(self):
@@ -579,13 +534,6 @@ class TestDockerDispatch(unittest.TestCase):
         ), mock.patch.object(run_server, "start") as start:
             drivers_orchestration.main()
         start.assert_called_once_with("rhel8", [])
-
-    def test_otel_flag_enables_docker_off_linux(self):
-        with mock.patch.object(otel, "PLATFORM", "darwin"), mock.patch.object(
-            sys, "argv", ["prog", "run", "--otel"]
-        ), mock.patch.object(run_server, "start") as start:
-            drivers_orchestration.main()
-        start.assert_called_once_with("ubuntu22.04", ["--otel"])
 
     def test_recursion_guard_inside_the_container(self):
         with mock.patch.dict(os.environ, {"DOCKER_RUNNING": "true"}), mock.patch.object(

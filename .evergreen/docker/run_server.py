@@ -470,17 +470,6 @@ def start(image: str, forwarded_args: list[str]) -> None:
         if host_config.is_file():
             run_args += ["-v", f"{host_config}:{CONTAINER_DRIVERS_TOOLS}/{rel}"]
 
-    # Share the trace directory so the host can read the exported spans.
-    otel_requested = bool(os.environ.get("OTEL")) or "--otel" in forwarded_args
-    if otel_requested:
-        (DRIVERS_TOOLS / "otel").mkdir(parents=True, exist_ok=True)
-        run_args += [
-            "-v",
-            f"{DRIVERS_TOOLS}/otel:{CONTAINER_DRIVERS_TOOLS}/otel",
-            "-e",
-            "OTEL_TRACE_DIR_SHARED=1",
-        ]
-
     run(
         engine,
         "rm",

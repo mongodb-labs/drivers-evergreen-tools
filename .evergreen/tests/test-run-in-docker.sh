@@ -68,20 +68,6 @@ shards=$($MONGODB_BINARIES/mongosh "mongodb://localhost:27017/" --quiet --eval '
 test "$shards" -ge 1 || { echo "ERROR: listShards returned no shards (addShard never ran): $shards"; exit 1; }
 bash ./run-mongodb.sh stop --docker
 
-# OTel shares its trace directory with the host and rewrites OTEL_TRACE_DIR.
-OTEL=1 MONGODB_VERSION=latest bash ./run-mongodb.sh start --docker
-# shellcheck disable=SC1091
-. "${DRIVERS_TOOLS}/mo-expansion.sh"
-case "$OTEL_TRACE_DIR" in
-  "$DRIVERS_TOOLS"/*) ;;
-  *)
-    echo "ERROR: OTEL_TRACE_DIR is not a host path: $OTEL_TRACE_DIR"
-    exit 1
-    ;;
-esac
-test -d "${OTEL_TRACE_DIR}/27017"
-bash ./run-mongodb.sh stop --docker
-
 # A bare --docker defers to USE_DOCKER for the image. The stubbed engine starts
 # no container, so the assertions read only the launcher's output.
 stub="$DRIVERS_TOOLS/.evergreen/docker/engine-stub"

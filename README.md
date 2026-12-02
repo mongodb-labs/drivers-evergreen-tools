@@ -238,14 +238,10 @@ The script copies `server.log` and `out.log` to `.evergreen/orchestration/`
 and checks connectivity on 27017 before it returns. The mirrored expansions
 map container paths to host paths; `CRYPT_SHARED_LIB_PATH` is blanked (the
 library exists only in the container), so download it on the host if a suite
-needs it. `OTEL=1` works too: the container mounts `$DRIVERS_TOOLS/otel` and
-the mirrored expansions point `OTEL_TRACE_DIR` at the host copy. On a
-non-Linux host, `OTEL=1` or `--otel` switches to docker mode automatically.
-`SSL=yes` uses the `x509gen` certificates baked into the image at build time,
-so generate them before building.
+needs it. `SSL=yes` uses the `x509gen` certificates baked into the image at
+build time, so generate them before building.
 
-Stop the container with the same `--docker`/`OTEL` setting you started it
-with:
+Stop the container with the same `--docker` setting you started it with:
 
 ```bash
 bash .evergreen/run-mongodb.sh stop --docker
