@@ -17,17 +17,16 @@ import run_server
 
 
 class TestResolveTopology(unittest.TestCase):
-    def test_env_default(self):
+    def test_env_default_and_flag_override(self):
         self.assertEqual(run_server.resolve_topology([], {}), "server")
         self.assertEqual(
             run_server.resolve_topology([], {"TOPOLOGY": "replica_set"}),
             "replica_set",
         )
-
-    def test_flag_overrides_env(self):
-        env = {"TOPOLOGY": "replica_set"}
         self.assertEqual(
-            run_server.resolve_topology(["--topology", "sharded_cluster"], env),
+            run_server.resolve_topology(
+                ["--topology", "sharded_cluster"], {"TOPOLOGY": "replica_set"}
+            ),
             "sharded_cluster",
         )
         self.assertEqual(
@@ -36,29 +35,10 @@ class TestResolveTopology(unittest.TestCase):
         )
 
     def test_load_balancer_implies_sharded_unless_explicit(self):
+        self.assertEqual(run_server.resolve_topology([], {}, True), "sharded_cluster")
         self.assertEqual(
-            run_server.resolve_topology(["--load-balancer"], {}), "sharded_cluster"
-        )
-        env = {"TOPOLOGY": "replica_set", "LOAD_BALANCER": "1"}
-        self.assertEqual(run_server.resolve_topology([], env), "replica_set")
-
-
-class TestResolveOrchestrationFile(unittest.TestCase):
-    def test_env_default_and_flag_override(self):
-        self.assertEqual(run_server.resolve_orchestration_file([], {}), "")
-        env = {"ORCHESTRATION_FILE": "auth-oidc.json"}
-        self.assertEqual(
-            run_server.resolve_orchestration_file([], env), "auth-oidc.json"
-        )
-        self.assertEqual(
-            run_server.resolve_orchestration_file(
-                ["--orchestration-file", "other.json"], env
-            ),
-            "other.json",
-        )
-        self.assertEqual(
-            run_server.resolve_orchestration_file(["--orchestration-file=a.json"], {}),
-            "a.json",
+            run_server.resolve_topology([], {"TOPOLOGY": "replica_set"}, True),
+            "replica_set",
         )
 
 
@@ -85,17 +65,13 @@ class TestForwardedEnv(unittest.TestCase):
 
 
 class TestPortsFor(unittest.TestCase):
-    def test_standalone(self):
+    def test_ports(self):
         self.assertEqual(run_server.ports_for("server", False), ["27017:27017"])
         self.assertEqual(run_server.ports_for("standalone", False), ["27017:27017"])
-
-    def test_replica_set(self):
         self.assertEqual(
             run_server.ports_for("replica_set", False),
             ["27017:27017", "27018:27018", "27019:27019"],
         )
-
-    def test_sharded_cluster(self):
         self.assertEqual(
             run_server.ports_for("sharded_cluster", False),
             ["27017:27017", "27018:27018", "27217:27217", "27218:27218", "27219:27219"],
@@ -105,8 +81,6 @@ class TestPortsFor(unittest.TestCase):
             run_server.ports_for("sharded_cluster", True)[-2:],
             ["27050:27050", "27051:27051"],
         )
-
-    def test_unknown_topology_raises(self):
         with self.assertRaisesRegex(ValueError, "not supported"):
             run_server.ports_for("cluster", False)
 
@@ -116,16 +90,28 @@ class TestResolveImage(unittest.TestCase):
     and the docker flags are stripped from the forwarded arguments.
     """
 
-    def test_default_image(self):
+    def test_defaulting(self):
+        # A bare --docker, --docker=, USE_DOCKER=1, and USE_DOCKER=0 (off) all
+        # mean the default image; USE_DOCKER names one.
         self.assertEqual(run_server.resolve_image([], {}), ("ubuntu22.04", []))
         self.assertEqual(
             run_server.resolve_image(["--docker"], {}), ("ubuntu22.04", [])
         )
-
-    def test_bare_docker_defers_to_use_docker(self):
+        self.assertEqual(
+            run_server.resolve_image(["--docker="], {}), ("ubuntu22.04", [])
+        )
+        self.assertEqual(
+            run_server.resolve_image([], {"USE_DOCKER": "1"}), ("ubuntu22.04", [])
+        )
+        self.assertEqual(
+            run_server.resolve_image([], {"USE_DOCKER": "0"}), ("ubuntu22.04", [])
+        )
         self.assertEqual(
             run_server.resolve_image(["--docker"], {"USE_DOCKER": "rhel8"}),
             ("rhel8", []),
+        )
+        self.assertEqual(
+            run_server.resolve_image([], {"USE_DOCKER": "rhel8"}), ("rhel8", [])
         )
 
     def test_explicit_image_wins_over_use_docker(self):
@@ -137,18 +123,6 @@ class TestResolveImage(unittest.TestCase):
         )
         self.assertEqual(
             run_server.resolve_image(["--docker=rhel8"], {}), ("rhel8", [])
-        )
-
-    def test_use_docker_forms(self):
-        self.assertEqual(
-            run_server.resolve_image([], {"USE_DOCKER": "rhel8"}), ("rhel8", [])
-        )
-        # 1 means the default image; 0 means off, so also the default here.
-        self.assertEqual(
-            run_server.resolve_image([], {"USE_DOCKER": "1"}), ("ubuntu22.04", [])
-        )
-        self.assertEqual(
-            run_server.resolve_image([], {"USE_DOCKER": "0"}), ("ubuntu22.04", [])
         )
 
     def test_docker_flags_are_not_forwarded(self):
@@ -172,9 +146,6 @@ class TestResolveImage(unittest.TestCase):
             run_server.resolve_image(["--mongodb-runner", "--docker", "rhel8"], {}),
             ("rhel8", ["--mongodb-runner"]),
         )
-
-    def test_empty_image_name_is_preserved_for_start_to_reject(self):
-        self.assertEqual(run_server.resolve_image(["--docker="], {}), ("", []))
 
 
 class TestDockerRequested(unittest.TestCase):

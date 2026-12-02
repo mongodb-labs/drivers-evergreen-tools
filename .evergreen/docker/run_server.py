@@ -22,14 +22,8 @@ import time
 from pathlib import Path
 
 NAME = "drivers-evergreen-tools"
-CONTAINER_NAME = "drivers-evergreen-tools"
 CONTAINER_DRIVERS_TOOLS = "/root/drivers-tools"
 CONTAINER_URI_TXT = f"{CONTAINER_DRIVERS_TOOLS}/uri.txt"
-
-# A bare --docker (no image value): distinct from --docker= so resolve_image
-# can defer the former to USE_DOCKER while preserving the latter for start()
-# to reject.
-_BARE_DOCKER = object()
 
 # The environment variables that drivers-orchestration reads in the container.
 FORWARDED_VARS = (
@@ -105,8 +99,7 @@ def platform_args() -> list[str]:
 
 def _parse_options(args: list[str]) -> argparse.Namespace:
     """One scan for the options run_server consumes itself. resolve_topology,
-    resolve_orchestration_file, docker_requested, and resolve_image all parse
-    from here.
+    docker_requested, and resolve_image all parse from here.
 
     Two parsers because "forwarded" means different things to each: only the
     --docker flag and its image are consumed from the caller's options (the
@@ -114,12 +107,12 @@ def _parse_options(args: list[str]) -> argparse.Namespace:
     orchestration-file options are read without being removed.
     """
     docker_parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
-    # --docker takes an optional image: a bare --docker defers to USE_DOCKER
-    # (the _BARE_DOCKER sentinel), while --docker= is an explicit empty image
-    # that start() rejects. argparse will not consume a -prefixed token as the
-    # value, so "--docker --topology=x" requests the default image.
+    # --docker takes an optional image, and an empty one (from a bare --docker
+    # or --docker=) defers to USE_DOCKER. argparse will not consume a
+    # -prefixed token as the value, so "--docker --topology=x" requests the
+    # default image.
     docker_parser.add_argument(
-        "--docker", nargs="?", const=_BARE_DOCKER, default=None, metavar="image"
+        "--docker", nargs="?", const="", default=None, metavar="image"
     )
     opts, forwarded = docker_parser.parse_known_args(args)
 
@@ -128,31 +121,21 @@ def _parse_options(args: list[str]) -> argparse.Namespace:
     value_parser.add_argument(
         "--orchestration-file", default=None, dest="orchestration_file"
     )
-    value_parser.add_argument(
-        "--load-balancer", action="store_true", dest="load_balancer"
-    )
     value_opts, _ = value_parser.parse_known_args(forwarded)
     opts.topology = value_opts.topology
     opts.orchestration_file = value_opts.orchestration_file
-    opts.load_balancer = value_opts.load_balancer
     opts.forwarded = forwarded
     return opts
 
 
-def resolve_topology(args: list[str], env: dict) -> str:
-    """The requested topology: the env default, overridden by --topology flags."""
-    opts = _parse_options(args)
-    topology = opts.topology or env.get("TOPOLOGY", "")
-    load_balancer = opts.load_balancer or bool(env.get("LOAD_BALANCER"))
+def resolve_topology(args: list[str], env: dict, load_balancer: bool = False) -> str:
+    """The requested topology: the env default, overridden by --topology
+    flags; a load balancer with no explicit topology implies sharded_cluster.
+    """
+    topology = _parse_options(args).topology or env.get("TOPOLOGY", "")
     if load_balancer and not topology:
-        topology = "sharded_cluster"
+        return "sharded_cluster"
     return topology or "server"
-
-
-def resolve_orchestration_file(args: list[str], env: dict) -> str:
-    """The orchestration config file: the env default, overridden by --orchestration-file flags."""
-    opts = _parse_options(args)
-    return opts.orchestration_file or env.get("ORCHESTRATION_FILE", "")
 
 
 def forwarded_env(env: dict) -> list[str]:
@@ -184,7 +167,7 @@ def ports_for(topology: str, load_balancer: bool) -> list[str]:
         ],
     }
     if topology not in ports:
-        raise ValueError(f"Error: topology '{topology}' is not supported for --docker.")
+        raise ValueError(f"topology '{topology}' is not supported for --docker.")
     result = list(ports[topology])
     if load_balancer:
         result += ["27050:27050", "27051:27051"]
@@ -224,7 +207,7 @@ def container_running(engine: list[str]) -> bool:
         "inspect",
         "-f",
         "{{.State.Running}}",
-        CONTAINER_NAME,
+        NAME,
         capture_output=True,
         text=True,
     )
@@ -232,19 +215,14 @@ def container_running(engine: list[str]) -> bool:
 
 
 def dump_logs(engine: list[str]) -> None:
-    run(engine, "logs", CONTAINER_NAME, stdout=sys.stderr, stderr=sys.stderr)
+    run(engine, "logs", NAME, stdout=sys.stderr, stderr=sys.stderr)
 
 
 def wait_for_server(engine: list[str]) -> None:
     # uri.txt appears after orchestration completes: the port is open and the
     # logs and expansions are ready.
     for _ in range(600):
-        if (
-            run(
-                engine, "exec", CONTAINER_NAME, "test", "-s", CONTAINER_URI_TXT
-            ).returncode
-            == 0
-        ):
+        if run(engine, "exec", NAME, "test", "-s", CONTAINER_URI_TXT).returncode == 0:
             return
         if not container_running(engine):
             print(
@@ -263,7 +241,7 @@ def mirror_file(engine: list[str], source: str, target: Path) -> None:
     """Copy a file out of the container as the invoking user (docker/podman
     cp makes root-owned copies); a failed mirror exits.
     """
-    result = run(engine, "exec", CONTAINER_NAME, "cat", source, capture_output=True)
+    result = run(engine, "exec", NAME, "cat", source, capture_output=True)
     if result.returncode != 0:
         die(
             f"could not mirror {source} out of the container: "
@@ -302,10 +280,9 @@ def mirror_files(engine: list[str]) -> None:
 
 
 def verify_connection() -> None:
-    uri = "mongodb://127.0.0.1:27017/?serverSelectionTimeoutMS=10000"
-    uri_file = DRIVERS_TOOLS / "uri.txt"
-    if uri_file.is_file() and uri_file.read_text().strip():
-        uri = uri_file.read_text().strip()
+    uri = (
+        DRIVERS_TOOLS / "uri.txt"
+    ).read_text().strip() or "mongodb://127.0.0.1:27017/?serverSelectionTimeoutMS=10000"
     extra = ""
     ssl = os.environ.get("SSL", "")
     if ssl and ssl != "nossl":
@@ -401,13 +378,11 @@ def resolve_image(args: list[str], env: dict) -> tuple[str, list[str]]:
     """The image and the forwarded arguments after docker flag parsing.
 
     --docker [image] / --docker=<image> may appear anywhere: an explicit
-    image wins over USE_DOCKER, a bare --docker defers to it, and
-    USE_DOCKER=1 means the default image (ubuntu22.04).
+    image wins over USE_DOCKER, while a bare --docker, --docker=, USE_DOCKER=1
+    (and 0, off) all mean the default image (ubuntu22.04).
     """
     opts = _parse_options(args)
-    # A bare --docker defers to USE_DOCKER; --docker= stays an explicit empty
-    # image for start() to reject.
-    image = opts.docker if opts.docker not in (None, _BARE_DOCKER) else None
+    image = opts.docker or None
     if image is None:
         use_docker = env.get("USE_DOCKER", "")
         if use_docker and use_docker not in ("0", "1"):
@@ -427,19 +402,17 @@ def start(image: str, forwarded_args: list[str]) -> None:
     if os.environ.get("TLS_PEM_KEY_FILE") or os.environ.get("TLS_CA_FILE"):
         die("TLS_PEM_KEY_FILE and TLS_CA_FILE are not supported with --docker.")
     # Sharded clusters run through the same flow (DRIVERS-3748).
-    topology = resolve_topology(forwarded_args, os.environ)
     load_balancer = (
         bool(os.environ.get("LOAD_BALANCER")) or "--load-balancer" in forwarded_args
     )
+    topology = resolve_topology(forwarded_args, os.environ, load_balancer)
     # Validate before the image build: fail fast, not after a multi-minute
     # build.
     try:
         port_mappings = ports_for(topology, load_balancer)
     except ValueError as e:
-        die(str(e).removeprefix("Error: "))
+        die(str(e))
 
-    if not image:
-        die("empty Docker image name.")
     dockerfile = Path(__file__).resolve().parent / image / "Dockerfile"
     if not dockerfile.is_file():
         die(f"no Dockerfile for image '{image}' at {dockerfile}")
@@ -451,7 +424,7 @@ def start(image: str, forwarded_args: list[str]) -> None:
     run_args = [
         "-d",
         "--name",
-        CONTAINER_NAME,
+        NAME,
         *platform_args(),
         *forwarded_env(os.environ),
         *aws_forward_args(os.environ),
@@ -462,7 +435,9 @@ def start(image: str, forwarded_args: list[str]) -> None:
 
     # Generated orchestration configs are gitignored, so the image build skips
     # them. Mount the running config when the host has one.
-    orchestration_file = resolve_orchestration_file(forwarded_args, os.environ)
+    orchestration_file = _parse_options(
+        forwarded_args
+    ).orchestration_file or os.environ.get("ORCHESTRATION_FILE", "")
     if orchestration_file:
         mount_topology = "server" if topology == "standalone" else topology
         rel = f".evergreen/orchestration/configs/{mount_topology}s/{orchestration_file}"
@@ -474,7 +449,7 @@ def start(image: str, forwarded_args: list[str]) -> None:
         engine,
         "rm",
         "-f",
-        CONTAINER_NAME,
+        NAME,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
@@ -505,21 +480,22 @@ def start(image: str, forwarded_args: list[str]) -> None:
 def stop() -> None:
     engine = engine_command()
     require_daemon(engine)
-    print(f"Stopping the {CONTAINER_NAME} container...")
-    if (
-        container_running(engine)
-        or run(
+    print(f"Stopping the {NAME} container...")
+    # inspect succeeds for running and stopped containers alike: rm only when
+    # one exists, so stop is idempotent.
+    exists = (
+        run(
             engine,
             "inspect",
-            CONTAINER_NAME,
+            NAME,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         ).returncode
         == 0
-    ):
-        if run(engine, "rm", "-f", CONTAINER_NAME).returncode != 0:
-            die("could not remove the container.")
-    print(f"Stopping the {CONTAINER_NAME} container... done.")
+    )
+    if exists and run(engine, "rm", "-f", NAME).returncode != 0:
+        die("could not remove the container.")
+    print(f"Stopping the {NAME} container... done.")
 
 
 USAGE = "usage: run_server.py <start|stop> [--docker [image]] [options...]"
