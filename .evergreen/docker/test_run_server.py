@@ -1,8 +1,6 @@
 """Unit tests for the run-in-docker module's pure logic: the flag and intent
-parsing, the port maps, and the env/credential forwarding policies — the
-corners that fail silently. The full start/stop/sharded flow runs live in
-../tests/test-run-in-docker.sh. Run with:
-python -m unittest test_run_server -v
+parsing, the port maps, and the env and credential forwarding policies that
+fail silently.
 """
 
 import os
@@ -92,7 +90,7 @@ class TestResolveImage(unittest.TestCase):
 
     def test_defaulting(self):
         # A bare --docker, --docker=, USE_DOCKER=1, and USE_DOCKER=0 (off) all
-        # mean the default image; USE_DOCKER names one.
+        # mean the default image, while USE_DOCKER names one.
         self.assertEqual(run_server.resolve_image([], {}), ("ubuntu22.04", []))
         self.assertEqual(
             run_server.resolve_image(["--docker"], {}), ("ubuntu22.04", [])
@@ -132,16 +130,16 @@ class TestResolveImage(unittest.TestCase):
         )
 
     def test_flag_after_bare_docker_is_forwarded_not_dropped(self):
-        # --docker consumes only a non-flag image value; a following flag is an
-        # option, not the image, and must survive.
+        # --docker consumes only a non-flag image value, so a following flag
+        # is an option, not the image, and must survive.
         self.assertEqual(
             run_server.resolve_image(["--docker", "--otel"], {}),
             ("ubuntu22.04", ["--otel"]),
         )
 
     def test_docker_flag_is_found_after_other_options(self):
-        # run-mongodb.sh forwards its own options too (--mongodb-runner); the
-        # scan finds --docker anywhere in them.
+        # run-mongodb.sh forwards its own options too, so the scan finds
+        # --docker anywhere among them.
         self.assertEqual(
             run_server.resolve_image(["--mongodb-runner", "--docker", "rhel8"], {}),
             ("rhel8", ["--mongodb-runner"]),
@@ -259,8 +257,7 @@ class TestAwsForwarding(unittest.TestCase):
 class TestMirrorFile(unittest.TestCase):
     def test_missing_file_is_fatal(self):
         # Every mirrored file exists after a successful start, so a missing
-        # one means the run broke: mirror_file must exit, not skip (a skipped
-        # mirror fails downstream with a confusing missing-uri error).
+        # one means the run broke and mirror_file must exit, not skip.
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "server.log"
 

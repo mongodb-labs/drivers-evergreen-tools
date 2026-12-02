@@ -1,5 +1,5 @@
-"""Unit tests for drivers_orchestration helpers. Run with:
-python -m unittest test_drivers_orchestration -v
+"""Unit tests for drivers_orchestration helpers, run with
+`python -m unittest test_drivers_orchestration -v`.
 """
 
 import json
@@ -145,7 +145,7 @@ class TestHandleOtelConfig(unittest.TestCase):
 
     def test_conflicting_otel_settings_raise(self):
         # A config that already enables another OTel exporter (e.g. the HTTP
-        # endpoint) would only fail at server startup; fail fast instead.
+        # endpoint) would only fail at server startup, so fail fast here.
         data = {
             "name": "mongod",
             "procParams": {
@@ -195,8 +195,8 @@ class TestHandleOtelConfig(unittest.TestCase):
 
     def test_sampling_json_is_valid_and_pinned(self):
         # defaultSampling carries its own tokenBucketRateLimit per the server
-        # IDL (trace_sampling_parameters.idl); it must be raised alongside
-        # samplingFactor or internally-initiated spans are still capped at
+        # IDL (trace_sampling_parameters.idl), and it must be raised alongside
+        # samplingFactor so internally-initiated spans are not still capped at
         # the default 10-burst.
         parsed = json.loads(OTEL_SAMPLING_JSON)
         self.assertEqual(parsed["defaultSampling"]["samplingFactor"], 1.0)
@@ -208,8 +208,8 @@ class TestHandleOtelConfig(unittest.TestCase):
     def test_external_tracing_json_is_valid_and_pinned(self):
         # openTelemetryExternalTracing is a separate top-level setParameter
         # from openTelemetryTracingSampling on the server (verified against
-        # a 9.0 build via getParameter "*"); it is NOT a nested "external"
-        # field inside openTelemetryTracingSampling.
+        # a 9.0 build via getParameter "*"), not a nested "external" field
+        # inside openTelemetryTracingSampling.
         parsed = json.loads(OTEL_EXTERNAL_TRACING_JSON)
         self.assertEqual(
             parsed["tokenBucketRateLimit"],
@@ -286,7 +286,7 @@ class TestValidateOtelOpts(unittest.TestCase):
         validate_otel_opts(make_opts(otel=False, existing_binaries_dir="/nonexistent"))
 
     def test_version_string_gate_skipped_with_existing_binaries(self):
-        # The requested version is not what runs; the binary probe decides.
+        # The binary probe decides what runs, not the requested version.
         validate_otel_opts(make_opts(version="8.0", existing_binaries_dir="/some/dir"))
 
 
@@ -308,10 +308,9 @@ class TestVersionFromMongodOutput(unittest.TestCase):
 
 class TestMongodbRunnerHost(unittest.TestCase):
     def start_and_capture(self, data, topology):
-        """Run start_mongodb_runner against a fake runner process.
-
-        Returns the config handed to the runner and the URI it rendered, so
-        tests assert on the real hand-off point.
+        """Run start_mongodb_runner against a fake runner process, returning
+        the config handed to the runner and the URI it rendered so tests
+        assert on the real hand-off point.
         """
         with tempfile.TemporaryDirectory() as tmp:
             captured = {}
@@ -324,8 +323,8 @@ class TestMongodbRunnerHost(unittest.TestCase):
                     return 0
 
             def fake_popen(cmd, **kwargs):
-                # cmd is a list on posix and a string on win32; read the config
-                # from its known path instead of parsing cmd.
+                # cmd is a list on posix and a string on win32, so read the
+                # config from its known path instead of parsing cmd.
                 config = json.loads((Path(tmp) / "config.json").read_text())
                 captured["config"] = config
                 cluster_file = Path(config["runnerDir"]) / f"m-{config['id']}.json"
@@ -355,21 +354,18 @@ class TestMongodbRunnerHost(unittest.TestCase):
             return captured["config"], uri
 
     def test_runner_config_advertises_localhost(self):
-        """Non-sharded deployments must advertise localhost, not 127.0.0.1.
-
-        Driver SDAM and DNS seedlist tests assume the loopback name.
+        """Non-sharded deployments must advertise localhost, not 127.0.0.1,
+        because driver SDAM and DNS seedlist tests assume the loopback name.
         """
         config, uri = self.start_and_capture({}, "standalone")
         self.assertEqual(config["host"], "localhost")
         self.assertEqual(uri, "mongodb://localhost:27017/")
 
     def test_runner_config_pins_config_server_to_ipv4_loopback(self):
-        """Only the config server shard may pin 127.0.0.1.
-
-        Since 8.4.5 the runner applies host to the config server too: a
-        mongos pins the first address "localhost" resolves to (::1 here),
-        which an IPv4-only config server does not listen on, so start hangs
-        (DRIVERS-3720). The per-shard override restores the carve-out.
+        """Only the config server shard may pin 127.0.0.1, because a mongos
+        pins the first address "localhost" resolves to (::1 here), which an
+        IPv4-only config server does not listen on, so start hangs
+        (DRIVERS-3720) without the per-shard override.
         """
         data = {
             "shards": [
@@ -389,13 +385,10 @@ class TestMongodbRunnerHost(unittest.TestCase):
 
 
 class TestHandleProcParamsStripsLogPath(unittest.TestCase):
-    """The runner bridge must not translate `logpath` into a --logpath arg.
-
-    The runner follows the server's output (or its own logDir) for the listener
-    line, and --logpath diverts that stream, so the start waits forever
-    (DRIVERS-3748). The logpath key is a mongo-orchestration config-file key
-    that handle_docker_config injects on routers for the fallback path. It must
-    not leak into mongosArgs.
+    """The runner bridge must not translate `logpath` into a --logpath arg,
+    because --logpath diverts the output stream the runner follows for the
+    listener line, so the start waits forever (DRIVERS-3748), and the key
+    that handle_docker_config injects must not leak into mongosArgs.
     """
 
     def test_logpath_param_is_not_translated_to_an_arg(self):
@@ -405,8 +398,8 @@ class TestHandleProcParamsStripsLogPath(unittest.TestCase):
         self.assertNotIn("/tmp/mongodb-27017.log", args)
 
     def test_other_params_still_translate(self):
-        # Guard against over-stripping: everything but logpath passes through.
-        # (enableTestCommands=true is appended unconditionally.)
+        # Guard against over-stripping: everything but logpath passes
+        # through, and enableTestCommands=true is appended unconditionally.
         args = []
         mongodb_runner._handle_proc_params(
             {"logpath": "/tmp/x.log", "slowThreshold": 300}, args
@@ -447,10 +440,10 @@ class TestHandleProcParamsStripsLogPath(unittest.TestCase):
 
 
 class TestHandleDockerConfigWipesStaleDbPaths(unittest.TestCase):
-    """Docker mode reuses fixed per-port dbpaths under /tmp across runs. A
-    --shardsvr mongod with persisted data waits for its recorded config server
-    before listening, so a stale dbpath blocks every later sharded start
-    (DRIVERS-3748). The paths are ephemeral scratch, and each start wipes them.
+    """Docker mode reuses fixed per-port dbpaths under /tmp across runs, and
+    because a --shardsvr mongod with persisted data waits for its recorded
+    config server before listening, each start wipes the ephemeral paths
+    (DRIVERS-3748).
     """
 
     PORT = 27999  # outside the runner's fixed sharded range (27217-27219)
@@ -508,7 +501,7 @@ class TestHandleDockerConfigWipesStaleDbPaths(unittest.TestCase):
 class TestDockerDispatch(unittest.TestCase):
     """--docker / USE_DOCKER route main() into the docker flow
     (docker/run_server.py), which owns the image parsing and the container
-    lifecycle. The native orchestration flow is untouched.
+    lifecycle, while the native orchestration flow is untouched.
     """
 
     def setUp(self):
