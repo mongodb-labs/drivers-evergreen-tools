@@ -59,10 +59,20 @@ class TestArchiveMongodlArgs(unittest.TestCase):
                 "--out /binaries", "latest"
             )
         self.assertNotIn("--version", args)
-        self.assertIn(f"--download-url {url}", args)
         # The URL must survive the shlex.split round-trip as a single token.
         tokens = shlex.split(args)
         self.assertIn("--download-url", tokens)
+        self.assertEqual(tokens[tokens.index("--download-url") + 1], url)
+
+    def test_url_with_a_quote_character_survives_the_split(self):
+        # mongodl args go through shlex.split, so an unquoted URL holding an
+        # apostrophe would raise ValueError instead of downloading.
+        url = "https://downloads.example.com/nightly's/mongodb.tgz"
+        with mock.patch.dict(os.environ, {"MONGODB_DOWNLOAD_URL": url}):
+            args = drivers_orchestration.archive_mongodl_args(
+                "--out /binaries", "latest"
+            )
+        tokens = shlex.split(args)
         self.assertEqual(tokens[tokens.index("--download-url") + 1], url)
 
 

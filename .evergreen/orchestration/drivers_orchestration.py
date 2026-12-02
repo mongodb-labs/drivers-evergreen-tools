@@ -488,7 +488,9 @@ def archive_mongodl_args(default_args: str, version: str) -> str:
     """
     download_url = os.environ.get("MONGODB_DOWNLOAD_URL")
     if download_url:
-        return f"{default_args} --download-url {download_url}"
+        # Quoted, because run() shlex.splits this string and a valid URL can
+        # hold quote characters.
+        return f"{default_args} --download-url {shlex.quote(download_url)}"
     return f"{default_args} --version {version}"
 
 

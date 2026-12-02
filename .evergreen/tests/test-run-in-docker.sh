@@ -31,8 +31,16 @@ if LOCAL_ATLAS=1 bash ./run-mongodb.sh start --docker; then
   echo "ERROR: LOCAL_ATLAS should be rejected with --docker"
   exit 1
 fi
+if bash ./run-mongodb.sh start --docker --local-atlas; then
+  echo "ERROR: --local-atlas should be rejected with --docker"
+  exit 1
+fi
 if TLS_PEM_KEY_FILE=/tmp/x.pem bash ./run-mongodb.sh start --docker; then
   echo "ERROR: TLS_PEM_KEY_FILE should be rejected with --docker"
+  exit 1
+fi
+if bash ./run-mongodb.sh start --docker --tls-pem-key-file=/tmp/x.pem; then
+  echo "ERROR: --tls-pem-key-file should be rejected with --docker"
   exit 1
 fi
 

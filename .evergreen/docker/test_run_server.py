@@ -216,6 +216,42 @@ class TestRewriteContainerPaths(unittest.TestCase):
             [self.dir / "nope.sh"], self.CONTAINER, self.HOST
         )
 
+    def test_crlf_input_is_normalized(self):
+        # The expansions are sourced by sh, so a Windows CRLF write would
+        # give every value a trailing carriage return.
+        sh_file = self.dir / "mo-expansion.sh"
+        sh_file.write_bytes(f'MONGODB_URI="{self.CONTAINER}/x"\r\n'.encode())
+        run_server.rewrite_container_paths([sh_file], self.CONTAINER, self.HOST)
+        self.assertNotIn(b"\r", sh_file.read_bytes())
+        self.assertIn(f"{self.HOST}/x".encode(), sh_file.read_bytes())
+
+
+class TestTlsRequested(unittest.TestCase):
+    def setUp(self):
+        os.environ.pop("SSL", None)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.ssl_config = Path(self.tmp.name) / "basic-ssl.json"
+        self.ssl_config.write_text('{"sslParams": {}}')
+        self.plain_config = Path(self.tmp.name) / "basic.json"
+        self.plain_config.write_text("{}")
+
+    tearDown = setUp
+
+    def test_env_overrides_flag(self):
+        with mock.patch.dict(os.environ, {"SSL": "nossl"}):
+            self.assertFalse(run_server.tls_requested(["--ssl"], self.ssl_config))
+        with mock.patch.dict(os.environ, {"SSL": "yes"}):
+            self.assertTrue(run_server.tls_requested([], Path("nope")))
+
+    def test_flag(self):
+        self.assertTrue(run_server.tls_requested(["--ssl"], Path("nope")))
+        self.assertFalse(run_server.tls_requested([], Path("nope")))
+
+    def test_orchestration_config(self):
+        # An explicitly selected config can enable TLS itself.
+        self.assertTrue(run_server.tls_requested([], self.ssl_config))
+        self.assertFalse(run_server.tls_requested([], self.plain_config))
+
 
 class TestAwsForwarding(unittest.TestCase):
     def setUp(self):

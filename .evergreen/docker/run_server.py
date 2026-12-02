@@ -200,7 +200,10 @@ def rewrite_container_paths(
             text,
             flags=re.MULTILINE,
         )
-        file.write_text(text)
+        # Explicit LF: bash sources these files, and Windows text-mode writes
+        # would give every value a trailing \r.
+        with file.open("w", newline="\n") as fid:
+            fid.write(text)
 
 
 def container_running(engine: list[str]) -> bool:
@@ -283,17 +286,25 @@ def mirror_files(engine: list[str]) -> None:
         mirror_file(engine, source, target)
 
 
-def verify_connection(forwarded_args: list[str]) -> None:
+def tls_requested(forwarded_args: list[str], config_file: Path) -> bool:
+    """Whether the container deployment expects TLS connections, following the
+    container's precedence: SSL overrides --ssl, and an explicitly selected
+    orchestration config can enable TLS itself.
+    """
+    ssl = os.environ.get("SSL", "")
+    if ssl:
+        return ssl != "nossl"
+    if "--ssl" in forwarded_args:
+        return True
+    return config_file.is_file() and "sslParams" in config_file.read_text()
+
+
+def verify_connection(forwarded_args: list[str], config_file: Path) -> None:
     uri = (
         DRIVERS_TOOLS / "uri.txt"
     ).read_text().strip() or "mongodb://127.0.0.1:27017/?serverSelectionTimeoutMS=10000"
     extra = ""
-    ssl = os.environ.get("SSL", "")
-    # The container's get_options lets SSL override --ssl, so the flag decides
-    # TLS only when the variable is unset.
-    if not ssl and "--ssl" in forwarded_args:
-        ssl = "yes"
-    if ssl and ssl != "nossl":
+    if tls_requested(forwarded_args, config_file):
         extra = (
             f"--tls --tlsCAFile {DRIVERS_TOOLS}/.evergreen/x509gen/ca.pem"
             " --tlsAllowInvalidHostnames"
@@ -417,11 +428,20 @@ def start(image: str, forwarded_args: list[str]) -> None:
     engine = engine_command()
     require_daemon(engine)
 
-    # Reject unsupported combinations.
-    if os.environ.get("LOCAL_ATLAS"):
+    # Reject unsupported combinations, env or flag form.
+    if os.environ.get("LOCAL_ATLAS") or "--local-atlas" in forwarded_args:
         die("LOCAL_ATLAS is not supported with --docker.")
-    if os.environ.get("TLS_PEM_KEY_FILE") or os.environ.get("TLS_CA_FILE"):
-        die("TLS_PEM_KEY_FILE and TLS_CA_FILE are not supported with --docker.")
+    tls_flags = {
+        "--tls-pem-key-file",
+        "--tls-ca-file",
+        "--tls-cert-key-file",
+    }
+    if (
+        os.environ.get("TLS_PEM_KEY_FILE")
+        or os.environ.get("TLS_CA_FILE")
+        or any(arg.split("=", 1)[0] in tls_flags for arg in forwarded_args)
+    ):
+        die("TLS certificate options are not supported with --docker.")
     # Sharded clusters run through the same flow (DRIVERS-3748).
     load_balancer = (
         bool(os.environ.get("LOAD_BALANCER")) or "--load-balancer" in forwarded_args
@@ -460,6 +480,7 @@ def start(image: str, forwarded_args: list[str]) -> None:
         os.environ.get("ORCHESTRATION_FILE", "")
         or _parse_options(forwarded_args).orchestration_file
     )
+    host_config = Path("")
     if orchestration_file:
         mount_topology = "server" if topology == "standalone" else topology
         rel = f".evergreen/orchestration/configs/{mount_topology}s/{orchestration_file}"
@@ -500,7 +521,7 @@ def start(image: str, forwarded_args: list[str]) -> None:
         str(DRIVERS_TOOLS),
     )
     print("Verifying connectivity on 27017...")
-    verify_connection(forwarded_args)
+    verify_connection(forwarded_args, host_config)
     print("Verifying connectivity on 27017... done.")
 
 
