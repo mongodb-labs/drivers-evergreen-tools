@@ -121,6 +121,16 @@ test "$rc" -eq 0 || { echo "ERROR: stop --docker --help exited $rc"; exit 1; }
 echo "$out" | grep -qi usage || { echo "ERROR: stop --docker --help printed no usage"; exit 1; }
 test ! -s "$stub_log" || { echo "ERROR: stop --docker --help called the engine"; exit 1; }
 
+# Stop mirrors the runner state one last time, so the driver test phase's
+# output reaches the host before the container goes away.
+: > "$stub_log"
+DOCKER_COMMAND="$stub" timeout 120 bash ./run-mongodb.sh stop --docker > /dev/null 2>&1 || true
+salvage=$(grep -n "exec drivers-evergreen-tools cat .*orchestration/server.log" "$stub_log" | head -1 | cut -d: -f1)
+removal=$(grep -n "rm -f drivers-evergreen-tools" "$stub_log" | head -1 | cut -d: -f1)
+test -n "$salvage" || { echo "ERROR: stop did not salvage the runner state"; exit 1; }
+test -n "$removal" || { echo "ERROR: stop did not remove the container"; exit 1; }
+test "$salvage" -lt "$removal" || { echo "ERROR: stop salvaged after removing the container"; exit 1; }
+
 # The env-driven run-server.sh entry point maps TARGET_IMAGE to the image.
 out=$(TARGET_IMAGE=rhel8 DOCKER_COMMAND="$stub" timeout 120 bash docker/run-server.sh 2>&1 || true)
 if ! echo "$out" | grep -q "Starting server in the rhel8 container"; then

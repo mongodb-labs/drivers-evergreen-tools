@@ -264,18 +264,20 @@ def mirror_file(engine: list[str], source: str, target: Path) -> None:
         die(f"could not write {target}: {e}")
 
 
-def mirror_files(engine: list[str]) -> None:
+def _mirror_targets() -> dict[Path, str]:
+    """The container sources and host targets mirrored out of the container,
+    keyed by target, since the caller's cwd can alias DRIVERS_TOOLS.
+    """
     mo_home = Path(
         os.environ.get("MONGO_ORCHESTRATION_HOME")
         or DRIVERS_TOOLS / ".evergreen/orchestration"
     )
     mo_home.mkdir(parents=True, exist_ok=True)
     orchestration = f"{CONTAINER_DRIVERS_TOOLS}/.evergreen/orchestration"
-    # Keyed by target, since the caller's cwd can alias DRIVERS_TOOLS.
     cwd = Path.cwd()
     # The runner's out.log holds container pids and dbpaths that native stop
     # would read as host state, so it mirrors under a docker name.
-    mirrors = {
+    return {
         mo_home / "server.log": f"{orchestration}/server.log",
         mo_home / "docker-out.log": f"{orchestration}/out.log",
         DRIVERS_TOOLS / "uri.txt": CONTAINER_URI_TXT,
@@ -286,8 +288,27 @@ def mirror_files(engine: list[str]) -> None:
         cwd / "mo-expansion.sh": f"{CONTAINER_DRIVERS_TOOLS}/mo-expansion.sh",
         cwd / "mo-expansion.yml": f"{CONTAINER_DRIVERS_TOOLS}/mo-expansion.yml",
     }
-    for target, source in mirrors.items():
+
+
+def mirror_files(engine: list[str]) -> None:
+    for target, source in _mirror_targets().items():
         mirror_file(engine, source, target)
+
+
+def salvage_logs(engine: list[str]) -> None:
+    """Best-effort final mirror, so the server output from the driver test
+    phase, which the start-time mirror missed, still reaches the host.
+    """
+    for target, source in _mirror_targets().items():
+        result = run(engine, "exec", NAME, "cat", source, capture_output=True)
+        if result.returncode != 0 or not result.stdout:
+            # An empty fetch keeps whatever an earlier mirror wrote.
+            continue
+        target.unlink(missing_ok=True)
+        try:
+            target.write_bytes(result.stdout)
+        except OSError:
+            pass
 
 
 def tls_requested(forwarded_args: list[str], config_file: Path) -> bool:
@@ -649,8 +670,12 @@ def stop() -> None:
         ).returncode
         == 0
     )
-    if exists and run(engine, "rm", "-f", NAME).returncode != 0:
-        die("could not remove the container.")
+    if exists:
+        # A final best-effort mirror: the server logs through the driver
+        # test phase, which the start-time mirror missed.
+        salvage_logs(engine)
+        if run(engine, "rm", "-f", NAME).returncode != 0:
+            die("could not remove the container.")
     print(f"Stopping the {NAME} container... done.")
 
 

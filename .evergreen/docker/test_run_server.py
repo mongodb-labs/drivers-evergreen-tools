@@ -399,6 +399,42 @@ class TestBootstrapMongosh(unittest.TestCase):
         run_server.bootstrap_mongosh()
 
 
+class TestSalvageLogs(unittest.TestCase):
+    def setUp(self):
+        self.mo_home = Path(tempfile.mkdtemp())
+        self.environ = mock.patch.dict(
+            os.environ, {"MONGO_ORCHESTRATION_HOME": str(self.mo_home)}
+        )
+        self.environ.start()
+        self.run = mock.patch.object(run_server, "run")
+        self.run.start()
+
+    def tearDown(self):
+        self.run.stop()
+        self.environ.stop()
+        shutil.rmtree(self.mo_home, ignore_errors=True)
+
+    def test_engine_failure_is_tolerated(self):
+        # Stop must not fail when the container is gone: salvage is
+        # best-effort by contract.
+        run_server.run.return_value = mock.Mock(returncode=1)
+        run_server.salvage_logs(["engine"])
+
+    def test_empty_fetch_never_clobbers(self):
+        # A failed or empty fetch keeps whatever an earlier mirror wrote.
+        target = self.mo_home / "server.log"
+        target.write_bytes(b"kept")
+        run_server.run.return_value = mock.Mock(returncode=0, stdout=b"")
+        run_server.salvage_logs(["engine"])
+        self.assertEqual(target.read_bytes(), b"kept")
+
+    def test_final_output_is_written(self):
+        target = self.mo_home / "server.log"
+        run_server.run.return_value = mock.Mock(returncode=0, stdout=b"final")
+        run_server.salvage_logs(["engine"])
+        self.assertEqual(target.read_bytes(), b"final")
+
+
 class TestAbsolutizeTlsCertPaths(unittest.TestCase):
     def test_relative_paths_resolve(self):
         # Docker mounts need absolute targets, and the container's config
