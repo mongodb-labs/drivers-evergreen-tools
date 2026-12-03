@@ -159,25 +159,27 @@ def forwarded_env(env: dict) -> list[str]:
 
 
 def ports_for(topology: str, load_balancer: bool) -> list[str]:
-    """The -p port mappings for a topology. Load balancer adds 27050-27051."""
+    """The -p port mappings for a topology, published on the host loopback
+    only: every consumer is local and the container's server is
+    unauthenticated. Load balancer adds 27050-27051.
+    """
     ports = {
-        "server": ["27017:27017"],
-        "standalone": ["27017:27017"],
-        "replica_set": ["27017:27017", "27018:27018", "27019:27019"],
-        "sharded_cluster": [
-            "27017:27017",
-            "27018:27018",
-            "27217:27217",
-            "27218:27218",
-            "27219:27219",
-        ],
+        "server": [27017],
+        "standalone": [27017],
+        "replica_set": [27017, 27018, 27019],
+        "sharded_cluster": [27017, 27018, 27217, 27218, 27219],
     }
     if topology not in ports:
         raise ValueError(f"topology '{topology}' is not supported for --docker.")
-    result = list(ports[topology])
+    host_ports = list(ports[topology])
     if load_balancer:
-        result += ["27050:27050", "27051:27051"]
-    return result
+        host_ports += [27050, 27051]
+    # A bare map binds every host interface.
+    return [
+        scope
+        for port in host_ports
+        for scope in (f"127.0.0.1:{port}:{port}", f"[::1]:{port}:{port}")
+    ]
 
 
 def rewrite_container_paths(

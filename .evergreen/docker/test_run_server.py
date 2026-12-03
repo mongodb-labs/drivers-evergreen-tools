@@ -67,20 +67,51 @@ class TestForwardedEnv(unittest.TestCase):
 
 class TestPortsFor(unittest.TestCase):
     def test_ports(self):
-        self.assertEqual(run_server.ports_for("server", False), ["27017:27017"])
-        self.assertEqual(run_server.ports_for("standalone", False), ["27017:27017"])
+        # Every publish is scoped to the host loopback, both stacks: the
+        # container's server is unauthenticated and every consumer is local.
+        self.assertEqual(
+            run_server.ports_for("server", False),
+            ["127.0.0.1:27017:27017", "[::1]:27017:27017"],
+        )
+        self.assertEqual(
+            run_server.ports_for("standalone", False),
+            ["127.0.0.1:27017:27017", "[::1]:27017:27017"],
+        )
         self.assertEqual(
             run_server.ports_for("replica_set", False),
-            ["27017:27017", "27018:27018", "27019:27019"],
+            [
+                "127.0.0.1:27017:27017",
+                "[::1]:27017:27017",
+                "127.0.0.1:27018:27018",
+                "[::1]:27018:27018",
+                "127.0.0.1:27019:27019",
+                "[::1]:27019:27019",
+            ],
         )
         self.assertEqual(
             run_server.ports_for("sharded_cluster", False),
-            ["27017:27017", "27018:27018", "27217:27217", "27218:27218", "27219:27219"],
+            [
+                "127.0.0.1:27017:27017",
+                "[::1]:27017:27017",
+                "127.0.0.1:27018:27018",
+                "[::1]:27018:27018",
+                "127.0.0.1:27217:27217",
+                "[::1]:27217:27217",
+                "127.0.0.1:27218:27218",
+                "[::1]:27218:27218",
+                "127.0.0.1:27219:27219",
+                "[::1]:27219:27219",
+            ],
         )
         # Load balancer adds its two ports.
         self.assertEqual(
-            run_server.ports_for("sharded_cluster", True)[-2:],
-            ["27050:27050", "27051:27051"],
+            run_server.ports_for("sharded_cluster", True)[-4:],
+            [
+                "127.0.0.1:27050:27050",
+                "[::1]:27050:27050",
+                "127.0.0.1:27051:27051",
+                "[::1]:27051:27051",
+            ],
         )
         with self.assertRaisesRegex(ValueError, "not supported"):
             run_server.ports_for("cluster", False)
