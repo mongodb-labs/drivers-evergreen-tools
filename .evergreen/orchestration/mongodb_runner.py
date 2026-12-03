@@ -109,14 +109,21 @@ def _pin_digest(pin_dir: Path) -> str:
 
 
 # npm failures worth retrying: a reset or refused connection, a DNS hiccup, a
-# gateway error. Anything else, such as a bad package reference or a failed
-# integrity check, points at the pin and must surface on the first attempt.
+# timeout, a gateway error, or rate limiting. Anything else, such as a bad
+# package reference or a failed integrity check, points at the pin and must
+# surface on the first attempt.
 _TRANSIENT_NPM_ERRORS = (
     "ECONNRESET",
     "ECONNREFUSED",
+    "ECONNECTIONTIMEOUT",
     "EAI_AGAIN",
+    "EIDLETIMEOUT",
     "ENOTFOUND",
+    "ERESPONSETIMEOUT",
+    "ERR_SOCKET_TIMEOUT",
     "ETIMEDOUT",
+    "ETRANSFERTIMEOUT",
+    "E429",
     "E500",
     "E502",
     "E503",
