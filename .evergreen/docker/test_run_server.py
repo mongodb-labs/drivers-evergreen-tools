@@ -434,6 +434,32 @@ class TestSalvageLogs(unittest.TestCase):
         run_server.salvage_logs(["engine"])
         self.assertEqual(target.read_bytes(), b"final")
 
+    def test_only_logs_salvage(self):
+        # The container's expansion copies hold container paths, so only the
+        # runner logs salvage and start()'s rewritten expansions stay intact.
+        saved = os.getcwd()
+        tmp = Path(tempfile.mkdtemp())
+        os.chdir(tmp)
+        tools = mock.patch.object(run_server, "DRIVERS_TOOLS", tmp)
+        tools.start()
+        try:
+            (tmp / "mo-expansion.sh").write_bytes(b"rewritten")
+            (tmp / "mo-expansion.yml").write_bytes(b"rewritten")
+            (tmp / "uri.txt").write_bytes(b"rewritten")
+            run_server.run.return_value = mock.Mock(returncode=0, stdout=b"container")
+            run_server.salvage_logs(["engine"])
+            self.assertEqual((tmp / "mo-expansion.sh").read_bytes(), b"rewritten")
+            self.assertEqual((tmp / "mo-expansion.yml").read_bytes(), b"rewritten")
+            self.assertEqual((tmp / "uri.txt").read_bytes(), b"rewritten")
+            self.assertEqual((self.mo_home / "server.log").read_bytes(), b"container")
+            self.assertEqual(
+                (self.mo_home / "docker-out.log").read_bytes(), b"container"
+            )
+        finally:
+            os.chdir(saved)
+            tools.stop()
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 class TestAbsolutizeTlsCertPaths(unittest.TestCase):
     def test_relative_paths_resolve(self):

@@ -264,9 +264,10 @@ def mirror_file(engine: list[str], source: str, target: Path) -> None:
         die(f"could not write {target}: {e}")
 
 
-def _mirror_targets() -> dict[Path, str]:
-    """The container sources and host targets mirrored out of the container,
-    keyed by target, since the caller's cwd can alias DRIVERS_TOOLS.
+def _log_targets() -> dict[Path, str]:
+    """The runner's two logs, keyed by target. The out.log holds container
+    pids and dbpaths that native stop would read as host state, so it
+    mirrors under a docker name.
     """
     mo_home = Path(
         os.environ.get("MONGO_ORCHESTRATION_HOME")
@@ -274,12 +275,19 @@ def _mirror_targets() -> dict[Path, str]:
     )
     mo_home.mkdir(parents=True, exist_ok=True)
     orchestration = f"{CONTAINER_DRIVERS_TOOLS}/.evergreen/orchestration"
-    cwd = Path.cwd()
-    # The runner's out.log holds container pids and dbpaths that native stop
-    # would read as host state, so it mirrors under a docker name.
     return {
         mo_home / "server.log": f"{orchestration}/server.log",
         mo_home / "docker-out.log": f"{orchestration}/out.log",
+    }
+
+
+def _mirror_targets() -> dict[Path, str]:
+    """The container sources and host targets mirrored out of the container,
+    keyed by target, since the caller's cwd can alias DRIVERS_TOOLS.
+    """
+    cwd = Path.cwd()
+    return {
+        **_log_targets(),
         DRIVERS_TOOLS / "uri.txt": CONTAINER_URI_TXT,
         DRIVERS_TOOLS / "mo-expansion.sh": f"{CONTAINER_DRIVERS_TOOLS}/mo-expansion.sh",
         DRIVERS_TOOLS
@@ -296,10 +304,12 @@ def mirror_files(engine: list[str]) -> None:
 
 
 def salvage_logs(engine: list[str]) -> None:
-    """Best-effort final mirror, so the server output from the driver test
-    phase, which the start-time mirror missed, still reaches the host.
+    """Best-effort final mirror of the runner logs, so the server output from
+    the driver test phase, which the start-time mirror missed, still reaches
+    the host. The expansions stay as start() rewrote them: the container's
+    copies hold container paths the host cannot use.
     """
-    for target, source in _mirror_targets().items():
+    for target, source in _log_targets().items():
         result = run(engine, "exec", NAME, "cat", source, capture_output=True)
         if result.returncode != 0 or not result.stdout:
             # An empty fetch keeps whatever an earlier mirror wrote.

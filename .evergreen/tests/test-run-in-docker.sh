@@ -130,6 +130,12 @@ removal=$(grep -n "rm -f drivers-evergreen-tools" "$stub_log" | head -1 | cut -d
 test -n "$salvage" || { echo "ERROR: stop did not salvage the runner state"; exit 1; }
 test -n "$removal" || { echo "ERROR: stop did not remove the container"; exit 1; }
 test "$salvage" -lt "$removal" || { echo "ERROR: stop salvaged after removing the container"; exit 1; }
+# The expansions stay as start() rewrote them: the container's copies hold
+# container paths the host cannot use.
+if grep -q "cat .*mo-expansion" "$stub_log"; then
+  echo "ERROR: stop salvaged the expansion files"
+  exit 1
+fi
 
 # The env-driven run-server.sh entry point maps TARGET_IMAGE to the image.
 out=$(TARGET_IMAGE=rhel8 DOCKER_COMMAND="$stub" timeout 120 bash docker/run-server.sh 2>&1 || true)
