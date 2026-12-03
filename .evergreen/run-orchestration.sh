@@ -8,7 +8,7 @@ set -eu
 #   SSL                    Set to "yes" to enable SSL. Defaults to "nossl"
 #   TOPOLOGY               Set to "server", "replica_set", or "sharded_cluster". Defaults to "server" (i.e. standalone).
 #   MONGODB_VERSION        Set the MongoDB version to use. Defaults to "latest-stable".
-#   MONGODB_DOWNLOAD_URL   Set the MongoDB download URL to use for download-mongodb.sh.
+#   MONGODB_DOWNLOAD_URL   Set the MongoDB download URL to use. Downloaded from directly (no version resolution, so credential-carrying URLs for unpublished builds work).
 #   ORCHESTRATION_FILE     Set the <topology>/<orchestration_file>.json configuration.
 #   STORAGE_ENGINE         Set to a non-empty string to use the <topology>/<storage_engine>.json configuration (e.g. STORAGE_ENGINE=inmemory).
 #   REQUIRE_API_VERSION    Set to a non-empty string to set the requireApiVersion parameter. Currently only supported for standalone servers.

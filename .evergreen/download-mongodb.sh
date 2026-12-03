@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # shellcheck shell=sh
 
-# This file is no longer used directly by drivers-evergreen-tools.
+# This file's helpers (get_distro, get_mongodb_download_url_for) are also
+# sourced by check-connection.sh, which downloads a host mongosh when missing.
 # If using this file to download mongodb binaries, you should consider instead using `mongodl.py` and `mongosh-dl.py`.
 # If using this file for get_distro, use `get-distro.sh`.
 set -o errexit  # Exit the script with error if any of the commands fail

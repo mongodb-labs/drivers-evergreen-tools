@@ -148,7 +148,7 @@ class VerificationToleranceTest(unittest.TestCase):
         ) = self.saved
 
     def _drive(self, error, amazon_host, expect_raise):
-        """Drive _dl_component with an always-raising verifier; return attempts."""
+        """Drive _dl_component with an always-raising verifier and return the attempt count."""
         attempts = []
 
         def verify(archive, sig_url):
@@ -173,6 +173,7 @@ class VerificationToleranceTest(unittest.TestCase):
                     test=True,
                     no_download=False,
                     latest_build_branch=None,
+                    download_url=None,
                     retries=5,
                 )
             except type(error) as raised_exc:
@@ -243,7 +244,7 @@ class LatestBuildNotFoundTest(unittest.TestCase):
         ) = self.saved
 
     def _drive(self, error, retries):
-        """Drive _dl_component with an always-raising cache; return (attempts, message)."""
+        """Drive _dl_component with an always-raising cache and return the attempts and message."""
         attempts = []
 
         def download_file(url):
@@ -268,6 +269,7 @@ class LatestBuildNotFoundTest(unittest.TestCase):
                     test=True,
                     no_download=False,
                     latest_build_branch=None,
+                    download_url=None,
                     retries=retries,
                 )
             except Exception as raised_exc:
@@ -340,6 +342,30 @@ class RefreshFullJsonRetryTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.cache.refresh_full_json(retries=0)
         self.assertEqual(len(attempts), 1)
+
+
+class RedactCredentialsTest(unittest.TestCase):
+    """Display redaction drops query-string credentials from arbitrary URLs."""
+
+    def test_aws_presigned_url(self):
+        url = "https://s3.amazonaws.com/bucket/archive.tgz?X-Amz-Signature=SECRET"
+        self.assertEqual(
+            mongodl._redact_credentials(url),
+            "https://s3.amazonaws.com/bucket/archive.tgz",
+        )
+
+    def test_non_aws_credentialed_url(self):
+        # Azure-style SAS parameters are not AWS presign parameters, and the
+        # safe redaction is dropping the whole query.
+        url = "https://blob.core.windows.net/d/nightly's/mongodb.tgz?sv=x&sig=SECRET"
+        self.assertEqual(
+            mongodl._redact_credentials(url),
+            "https://blob.core.windows.net/d/nightly's/mongodb.tgz",
+        )
+
+    def test_queryless_and_no_download_urls_are_untouched(self):
+        url = "https://downloads.example.com/linux/mongodb.tgz"
+        self.assertEqual(mongodl._redact_credentials(url), url)
 
 
 if __name__ == "__main__":

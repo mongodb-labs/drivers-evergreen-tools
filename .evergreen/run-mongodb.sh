@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# shellcheck shell=sh
 set -eu
 
 # Supported environment variables:
@@ -8,7 +7,7 @@ set -eu
 #   SSL                    Set to "yes" to enable SSL. Defaults to "nossl"
 #   TOPOLOGY               Set to "server", "replica_set", or "sharded_cluster". Defaults to "server" (i.e. standalone).
 #   MONGODB_VERSION        Set the MongoDB version to use. Defaults to "latest-stable".
-#   MONGODB_DOWNLOAD_URL   Set the MongoDB download URL to use for download-mongodb.sh.
+#   MONGODB_DOWNLOAD_URL   Set the MongoDB download URL to use. Downloaded from directly (no version resolution, so credential-carrying URLs for unpublished builds work); forwarded into docker containers.
 #   ORCHESTRATION_FILE     Set the <topology>/<orchestration_file>.json configuration.
 #   STORAGE_ENGINE         Set to a non-empty string to use the <topology>/<storage_engine>.json configuration (e.g. STORAGE_ENGINE=inmemory).
 #   REQUIRE_API_VERSION    Set to a non-empty string to set the requireApiVersion parameter. Currently only supported for standalone servers.
@@ -22,11 +21,13 @@ set -eu
 #   TLS_PEM_KEY_FILE       Set a .pem file that contains the TLS certificate and key for the server
 #   TLS_CA_FILE            Set a .pem file that contains the root certificate chain for the server
 #   OTEL                   Set to a non-empty string to enable the OpenTelemetry file exporter on every mongod/mongos (requires MongoDB 9.0+; exports OTEL_TRACE_DIR via mo-expansion). See .evergreen/orchestration/README.md.
+#
+# Pass --docker [image], or set USE_DOCKER, to run the server in a container
+# instead of on this host. The image names a directory under .evergreen/docker
+# and defaults to ubuntu22.04. See .evergreen/docker/README.md.
 
-# See https://stackoverflow.com/questions/35006457/choosing-between-0-and-bash-source/35006505#35006505
-# Why we need this syntax when sh is not aliased to bash (this script must be able to be called from sh)
-# shellcheck disable=SC3028
-SCRIPT_DIR=$(dirname ${BASH_SOURCE:-$0})
+# This script must run under bash: ensure-uv.sh requires it.
+SCRIPT_DIR=$(dirname "${BASH_SOURCE[0]}")
 . $SCRIPT_DIR/handle-paths.sh
 
 if [ "$#" -lt 1 ]; then
@@ -35,23 +36,30 @@ if [ "$#" -lt 1 ]; then
 fi
 
 action="$1"
-# Remove the first arg in a way compatible with sh so we can pass to the next script.
 shift
 
+# drivers-orchestration owns the flag parsing (--docker [image], USE_DOCKER)
+# and the dispatch. This launcher ensures the runtime and the paths, and runs
+# the installed CLI, whose environment carries setup.sh's pymongo pins.
 case "$action" in
   start)
+    . $SCRIPT_DIR/ensure-uv.sh
+    ensure_uv || exit 1
     # Ensure the CLIs are up to date.
     bash $SCRIPT_DIR/orchestration/setup.sh
-    # Start the server.
+    export DRIVERS_TOOLS MONGO_ORCHESTRATION_HOME MONGODB_BINARIES
+    # A cached runner shim runs with any node on PATH, so put the checkout's
+    # node first.
     export DEBUG=mongodb-runner
     . $SCRIPT_DIR/init-node-and-npm-env.sh
-    $SCRIPT_DIR/orchestration/drivers-orchestration run --mongodb-runner "$@"
+    exec $SCRIPT_DIR/orchestration/drivers-orchestration run --mongodb-runner "$@"
     ;;
   stop)
-    # Ensure the CLIs are up to date.
+    . $SCRIPT_DIR/ensure-uv.sh
+    ensure_uv || exit 1
     bash $SCRIPT_DIR/orchestration/setup.sh
-    # Stop the server.
-    $SCRIPT_DIR/orchestration/drivers-orchestration stop "$@"
+    export DRIVERS_TOOLS MONGO_ORCHESTRATION_HOME MONGODB_BINARIES
+    exec $SCRIPT_DIR/orchestration/drivers-orchestration stop "$@"
     ;;
   *)
     echo "Error: invalid command '$action'. Expected 'start' or 'stop'." >&2

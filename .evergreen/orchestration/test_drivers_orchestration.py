@@ -1,18 +1,24 @@
-"""Unit tests for drivers_orchestration helpers. Run with:
-python -m unittest test_drivers_orchestration -v
+"""Unit tests for drivers_orchestration helpers, run with
+`python -m unittest test_drivers_orchestration -v`.
 """
 
 import json
 import os
+import shlex
+import shutil
 import sys
 import tempfile
 import unittest
 import unittest.mock
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "docker"))
+import drivers_orchestration
 import mongodb_runner
+import run_server
 from otel import (
     OTEL_EXTERNAL_TRACING_JSON,
     OTEL_SAMPLING_JSON,
@@ -28,6 +34,46 @@ EXPECTED_PARAMS = {
     "openTelemetryExternalTracing": OTEL_EXTERNAL_TRACING_JSON,
     "openTelemetryTracingFileFlushCount": 1,
 }
+
+
+class TestArchiveMongodlArgs(unittest.TestCase):
+    def setUp(self):
+        os.environ.pop("MONGODB_DOWNLOAD_URL", None)
+
+    tearDown = setUp
+
+    def test_resolves_version_without_url(self):
+        self.assertEqual(
+            drivers_orchestration.archive_mongodl_args("--out /binaries", "latest"),
+            "--out /binaries --version latest",
+        )
+
+    def test_url_overrides_version_resolution(self):
+        url = (
+            "https://downloads.example.com/linux/"
+            "mongodb-linux-x86_64-enterprise-ubuntu2204-latest.tgz"
+            "?X-Amz-Signature=SECRET"
+        )
+        with mock.patch.dict(os.environ, {"MONGODB_DOWNLOAD_URL": url}):
+            args = drivers_orchestration.archive_mongodl_args(
+                "--out /binaries", "latest"
+            )
+        self.assertNotIn("--version", args)
+        # The URL must survive the shlex.split round-trip as a single token.
+        tokens = shlex.split(args)
+        self.assertIn("--download-url", tokens)
+        self.assertEqual(tokens[tokens.index("--download-url") + 1], url)
+
+    def test_url_with_a_quote_character_survives_the_split(self):
+        # mongodl args go through shlex.split, so an unquoted URL holding an
+        # apostrophe would raise ValueError instead of downloading.
+        url = "https://downloads.example.com/nightly's/mongodb.tgz"
+        with mock.patch.dict(os.environ, {"MONGODB_DOWNLOAD_URL": url}):
+            args = drivers_orchestration.archive_mongodl_args(
+                "--out /binaries", "latest"
+            )
+        tokens = shlex.split(args)
+        self.assertEqual(tokens[tokens.index("--download-url") + 1], url)
 
 
 class TestHandleOtelConfig(unittest.TestCase):
@@ -109,7 +155,7 @@ class TestHandleOtelConfig(unittest.TestCase):
 
     def test_conflicting_otel_settings_raise(self):
         # A config that already enables another OTel exporter (e.g. the HTTP
-        # endpoint) would only fail at server startup; fail fast instead.
+        # endpoint) would only fail at server startup, so fail fast here.
         data = {
             "name": "mongod",
             "procParams": {
@@ -159,8 +205,8 @@ class TestHandleOtelConfig(unittest.TestCase):
 
     def test_sampling_json_is_valid_and_pinned(self):
         # defaultSampling carries its own tokenBucketRateLimit per the server
-        # IDL (trace_sampling_parameters.idl); it must be raised alongside
-        # samplingFactor or internally-initiated spans are still capped at
+        # IDL (trace_sampling_parameters.idl), and it must be raised alongside
+        # samplingFactor so internally-initiated spans are not still capped at
         # the default 10-burst.
         parsed = json.loads(OTEL_SAMPLING_JSON)
         self.assertEqual(parsed["defaultSampling"]["samplingFactor"], 1.0)
@@ -172,8 +218,8 @@ class TestHandleOtelConfig(unittest.TestCase):
     def test_external_tracing_json_is_valid_and_pinned(self):
         # openTelemetryExternalTracing is a separate top-level setParameter
         # from openTelemetryTracingSampling on the server (verified against
-        # a 9.0 build via getParameter "*"); it is NOT a nested "external"
-        # field inside openTelemetryTracingSampling.
+        # a 9.0 build via getParameter "*"), not a nested "external" field
+        # inside openTelemetryTracingSampling.
         parsed = json.loads(OTEL_EXTERNAL_TRACING_JSON)
         self.assertEqual(
             parsed["tokenBucketRateLimit"],
@@ -250,7 +296,7 @@ class TestValidateOtelOpts(unittest.TestCase):
         validate_otel_opts(make_opts(otel=False, existing_binaries_dir="/nonexistent"))
 
     def test_version_string_gate_skipped_with_existing_binaries(self):
-        # The requested version is not what runs; the binary probe decides.
+        # The binary probe decides what runs, not the requested version.
         validate_otel_opts(make_opts(version="8.0", existing_binaries_dir="/some/dir"))
 
 
@@ -272,10 +318,9 @@ class TestVersionFromMongodOutput(unittest.TestCase):
 
 class TestMongodbRunnerHost(unittest.TestCase):
     def start_and_capture(self, data, topology):
-        """Run start_mongodb_runner against a fake runner process.
-
-        Returns the config handed to the runner and the URI it rendered, so
-        tests assert on the real hand-off point.
+        """Run start_mongodb_runner against a fake runner process, returning
+        the config handed to the runner and the URI it rendered so tests
+        assert on the real hand-off point.
         """
         with tempfile.TemporaryDirectory() as tmp:
             captured = {}
@@ -288,8 +333,8 @@ class TestMongodbRunnerHost(unittest.TestCase):
                     return 0
 
             def fake_popen(cmd, **kwargs):
-                # cmd is a list on posix and a string on win32; read the config
-                # from its known path instead of parsing cmd.
+                # cmd is a list on posix and a string on win32, so read the
+                # config from its known path instead of parsing cmd.
                 config = json.loads((Path(tmp) / "config.json").read_text())
                 captured["config"] = config
                 cluster_file = Path(config["runnerDir"]) / f"m-{config['id']}.json"
@@ -319,21 +364,18 @@ class TestMongodbRunnerHost(unittest.TestCase):
             return captured["config"], uri
 
     def test_runner_config_advertises_localhost(self):
-        """Non-sharded deployments must advertise localhost, not 127.0.0.1.
-
-        Driver SDAM and DNS seedlist tests assume the loopback name.
+        """Non-sharded deployments must advertise localhost, not 127.0.0.1,
+        because driver SDAM and DNS seedlist tests assume the loopback name.
         """
         config, uri = self.start_and_capture({}, "standalone")
         self.assertEqual(config["host"], "localhost")
         self.assertEqual(uri, "mongodb://localhost:27017/")
 
     def test_runner_config_pins_config_server_to_ipv4_loopback(self):
-        """Only the config server shard may pin 127.0.0.1.
-
-        Since 8.4.5 the runner applies host to the config server too: a
-        mongos pins the first address "localhost" resolves to (::1 here),
-        which an IPv4-only config server does not listen on, so start hangs
-        (DRIVERS-3720). The per-shard override restores the carve-out.
+        """Only the config server shard may pin 127.0.0.1, because a mongos
+        pins the first address "localhost" resolves to (::1 here), which an
+        IPv4-only config server does not listen on, so start hangs
+        (DRIVERS-3720) without the per-shard override.
         """
         data = {
             "shards": [
@@ -350,6 +392,177 @@ class TestMongodbRunnerHost(unittest.TestCase):
         self.assertEqual(config["host"], "localhost")
         self.assertEqual(config["shards"][0]["host"], "127.0.0.1")
         self.assertNotIn("host", config["shards"][1])
+
+
+class TestHandleProcParamsStripsLogPath(unittest.TestCase):
+    """The runner bridge must not translate `logpath` into a --logpath arg,
+    because --logpath diverts the output stream the runner follows for the
+    listener line, so the start waits forever (DRIVERS-3748), and the key
+    that handle_docker_config injects must not leak into mongosArgs.
+    """
+
+    def test_logpath_param_is_not_translated_to_an_arg(self):
+        args = []
+        mongodb_runner._handle_proc_params({"logpath": "/tmp/mongodb-27017.log"}, args)
+        self.assertNotIn("--logpath", args)
+        self.assertNotIn("/tmp/mongodb-27017.log", args)
+
+    def test_other_params_still_translate(self):
+        # Guard against over-stripping: everything but logpath passes
+        # through, and enableTestCommands=true is appended unconditionally.
+        args = []
+        mongodb_runner._handle_proc_params(
+            {"logpath": "/tmp/x.log", "slowThreshold": 300}, args
+        )
+        self.assertEqual(
+            args,
+            ["--slowThreshold", "300", "--setParameter", "enableTestCommands=true"],
+        )
+
+    def test_docker_router_logpath_never_reaches_mongos_args(self):
+        # The end-to-end shape handle_docker_config produces in container mode.
+        data = {
+            "shards": [
+                {
+                    "shardParams": {
+                        "members": [{"procParams": {"shardsvr": True, "port": 27217}}]
+                    }
+                }
+            ],
+            "routers": [
+                {
+                    "port": 27017,
+                    "ipv6": False,
+                    "bind_ip": "0.0.0.0,::1",
+                    "logpath": "/tmp/mongodb-27017.log",
+                }
+            ],
+        }
+        config = mongodb_runner._get_cluster_options(
+            data, SimpleNamespace(topology="sharded_cluster"), static=True
+        )
+        mongos_args = config["mongosArgs"][0]
+        self.assertNotIn("--logpath", mongos_args)
+        self.assertNotIn("/tmp/mongodb-27017.log", mongos_args)
+        # The neighboring docker adjustments still translate.
+        self.assertEqual(mongos_args[0:2], ["--port", "27017"])
+        self.assertIn("--bind_ip", mongos_args)
+
+
+class TestHandleDockerConfigWipesStaleDbPaths(unittest.TestCase):
+    """Docker mode reuses fixed per-port dbpaths under /tmp across runs, and
+    because a --shardsvr mongod with persisted data waits for its recorded
+    config server before listening, each start wipes the ephemeral paths
+    (DRIVERS-3748).
+    """
+
+    PORT = 27999  # outside the runner's fixed sharded range (27217-27219)
+
+    def setUp(self):
+        self.dbpath = Path(f"/tmp/mongo-{self.PORT}")
+
+    def tearDown(self):
+        shutil.rmtree(self.dbpath, ignore_errors=True)
+
+    def _config(self):
+        return {
+            "shards": [
+                {
+                    "shardParams": {
+                        "members": [
+                            {
+                                "procParams": {
+                                    "ipv6": True,
+                                    "shardsvr": True,
+                                    "port": self.PORT,
+                                }
+                            }
+                        ]
+                    }
+                }
+            ]
+        }
+
+    def test_stale_dbpath_content_is_wiped(self):
+        # Simulate a previous run: a dbpath carrying a prior cluster's state.
+        self.dbpath.mkdir(parents=True, exist_ok=True)
+        (self.dbpath / "WiredTiger").write_text("stale cluster identity")
+
+        drivers_orchestration.handle_docker_config(self._config())
+
+        self.assertFalse(
+            (self.dbpath / "WiredTiger").exists(), "stale dbpath was not wiped"
+        )
+        self.assertTrue(self.dbpath.is_dir())
+
+    def test_fresh_dbpath_is_still_created(self):
+        shutil.rmtree(self.dbpath, ignore_errors=True)
+        data = self._config()
+
+        drivers_orchestration.handle_docker_config(data)
+
+        self.assertTrue(self.dbpath.is_dir())
+        # The neighboring docker adjustments still apply.
+        member = data["shards"][0]["shardParams"]["members"][0]["procParams"]
+        self.assertEqual(member["bind_ip"], "0.0.0.0,::1")
+        self.assertFalse(member["ipv6"])
+
+
+class TestDockerDispatch(unittest.TestCase):
+    """--docker / USE_DOCKER route main() into the docker flow
+    (docker/run_server.py), which owns the image parsing and the container
+    lifecycle, while the native orchestration flow is untouched.
+    """
+
+    def setUp(self):
+        docker_dir = str(Path(__file__).resolve().parent.parent / "docker")
+        if docker_dir not in sys.path:
+            sys.path.insert(0, docker_dir)
+        os.environ.pop("DOCKER_RUNNING", None)
+        os.environ.pop("USE_DOCKER", None)
+
+    def tearDown(self):
+        os.environ.pop("DOCKER_RUNNING", None)
+        os.environ.pop("USE_DOCKER", None)
+
+    def test_run_with_docker_delegates_to_run_server_start(self):
+        with mock.patch.object(sys, "argv", ["prog", "run", "--docker", "rhel8"]):
+            with mock.patch.object(run_server, "start") as start:
+                drivers_orchestration.main()
+        start.assert_called_once_with("rhel8", [])
+
+    def test_use_docker_selects_the_docker_flow(self):
+        with mock.patch.dict(os.environ, {"USE_DOCKER": "rhel8"}), mock.patch.object(
+            sys, "argv", ["prog", "run"]
+        ), mock.patch.object(run_server, "start") as start:
+            drivers_orchestration.main()
+        start.assert_called_once_with("rhel8", [])
+
+    def test_recursion_guard_inside_the_container(self):
+        with mock.patch.dict(os.environ, {"DOCKER_RUNNING": "true"}), mock.patch.object(
+            sys, "argv", ["prog", "run", "--docker", "rhel8"]
+        ), mock.patch.object(run_server, "start") as start:
+            with self.assertRaises(ValueError):
+                drivers_orchestration.main()
+        start.assert_not_called()
+
+    def test_help_does_not_dispatch(self):
+        # --help must not run lifecycle actions.
+        with mock.patch.object(run_server, "stop") as stop, mock.patch.object(
+            sys, "argv", ["prog", "stop", "--docker", "--help"]
+        ):
+            drivers_orchestration.main()
+        stop.assert_not_called()
+
+    def test_native_flow_untouched_without_docker(self):
+        with mock.patch.object(sys, "argv", ["prog", "run"]), mock.patch.object(
+            drivers_orchestration, "run"
+        ) as run, mock.patch.object(
+            drivers_orchestration.subprocess, "run"
+        ), mock.patch.object(run_server, "start") as start:
+            drivers_orchestration.main()
+        run.assert_called_once()
+        start.assert_not_called()
 
 
 if __name__ == "__main__":

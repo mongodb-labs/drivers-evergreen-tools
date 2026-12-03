@@ -42,6 +42,13 @@ def _append_arg(args, key, value):
 def _handle_proc_params(params: dict, args: List[str]):
     found_enable_test_commands = False
     for key, value in params.items():
+        if key == "logpath":
+            # Never translate logpath into --logpath: the diverted log hides
+            # the runner's listener line and the start waits forever
+            # (DRIVERS-3748); the runner's logDir captures the logs. The
+            # mongo-orchestration fallback reads logpath as a config key, so
+            # the key stays.
+            continue
         if isinstance(value, dict):
             for subkey, subvalue in value.items():
                 args.append(f"--{key}")

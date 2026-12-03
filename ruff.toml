@@ -44,3 +44,4 @@ unfixable = ["F401"]
 ".github/scripts/test_*.py" = ["PT"]      # unittest, not pytest
 ".evergreen/orchestration/test_drivers_orchestration.py" = ["PT009", "PT027"]
 ".evergreen/tests/test-cli.py" = ["PT"]   # unittest, not pytest
+".evergreen/docker/test_run_server.py" = ["PT009", "PT027"]  # unittest, not pytest

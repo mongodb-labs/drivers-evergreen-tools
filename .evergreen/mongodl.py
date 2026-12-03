@@ -592,6 +592,19 @@ def _strip_presigned_query(url: str) -> str:
     return parsed._replace(query="").geturl()
 
 
+def _redact_credentials(url: str) -> str:
+    """Mask query-string credentials for display, for AWS presigned URLs and
+    arbitrary --download-url values alike. The original URL still reaches the
+    request and the explicit --no-download output.
+    """
+    redacted = _strip_presigned_query(url)
+    if redacted == url and "?" in url:
+        # A non-AWS URL can still carry credentials (e.g. ?sig=...), and the
+        # safe redaction is dropping the whole query.
+        return url.split("?", 1)[0]
+    return redacted
+
+
 def _is_missing_artifact_error(exc: BaseException) -> bool:
     """Tell whether a download failure is an HTTP 404 for the artifact itself.
 
@@ -663,7 +676,9 @@ class Cache:
             resp = urllib.request.urlopen(req, context=SSL_CONTEXT, timeout=30)
         except urllib.error.HTTPError as e:
             if e.code != 304:
-                raise RuntimeError(f"Failed to download [{cache_url}]") from e
+                raise RuntimeError(
+                    f"Failed to download [{_redact_credentials(cache_url)}]"
+                ) from e
             assert dest.is_file(), (
                 "The download cache is missing an expected file",
                 dest,
@@ -1006,11 +1021,17 @@ def _dl_component(
     test: bool,
     no_download: bool,
     latest_build_branch: "str|None",
+    download_url: "str|None",
     retries: int,
 ) -> ExpandResult:
     LOGGER.info(f"Download {component} {version}-{edition} for {target}-{arch}")
     get_sig_url = None
-    if version in ("latest-build", "latest"):
+    if download_url:
+        # A caller-provided (possibly credential-carrying) URL: use it
+        # directly, skipping version resolution and the shasum check.
+        dl_url = download_url
+        sha256 = None
+    elif version in ("latest-build", "latest"):
         dl_url, get_sig_url = _latest_build_url(
             cache, target, arch, edition, component, latest_build_branch
         )
@@ -1036,9 +1057,9 @@ def _dl_component(
                 cache, version, target, arch, edition, component
             )
 
-    # The presigned URL embeds short-lived credentials, so keep log output
-    # redacted. --no-download prints the full URL for the calling program.
-    redacted_url = _strip_presigned_query(dl_url)
+    # The URL can embed short-lived credentials, so keep log output redacted.
+    # --no-download prints the full URL for the calling program.
+    redacted_url = _redact_credentials(dl_url)
     LOGGER.info("Download url: %s", redacted_url)
     print(dl_url if no_download else redacted_url)
 
@@ -1387,6 +1408,14 @@ def main(argv=None):
         metavar="BRANCH_NAME",
     )
     dl_grp.add_argument(
+        "--download-url",
+        help="Download the archive from this URL directly, instead of "
+        "resolving the version. Used for credential-carrying URLs "
+        "(MONGODB_DOWNLOAD_URL); the shasum is not checked.",
+        metavar="URL",
+        default=None,
+    )
+    dl_grp.add_argument(
         "--retries",
         help="The number of times to retry a failed download "
         "(both the full.json version list and the component)",
@@ -1400,7 +1429,9 @@ def main(argv=None):
         LOGGER.setLevel(logging.WARNING)
 
     cache = Cache.open_in(args.cache_dir)
-    cache.refresh_full_json(retries=int(args.retries))
+    # A caller-provided URL skips version resolution: no manifest access.
+    if not args.download_url:
+        cache.refresh_full_json(retries=int(args.retries))
 
     version = args.version
     # Translate perf version if applicable:
@@ -1440,6 +1471,7 @@ def main(argv=None):
         test=args.test,
         no_download=args.no_download,
         latest_build_branch=args.latest_build_branch,
+        download_url=args.download_url,
         retries=int(args.retries),
     )
     if result is ExpandResult.Empty and args.empty_is_error:

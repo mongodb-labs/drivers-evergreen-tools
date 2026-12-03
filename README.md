@@ -201,6 +201,55 @@ TOPOLOGY=replica_set bash .evergreen/run-mongodb.sh start
 
 The `mongodb-runner` cli is maintained by the DevTools team in the [devtools-shared](https://github.com/mongodb-js/devtools-shared/tree/main/packages/mongodb-runner) repo.
 
+#### Running the server in a container
+
+Pass `--docker` to run the server in a container and connect to it from the
+host:
+
+```bash
+bash .evergreen/run-mongodb.sh start --docker
+```
+
+The image names a directory under `.evergreen/docker` and defaults to
+`ubuntu22.04`. Pass another name to override it, for example the `rhel8`
+image needed for server versions older than 4.4:
+
+```bash
+bash .evergreen/run-mongodb.sh start --docker rhel8
+```
+
+Set `USE_DOCKER` to `1` or to an image name to choose the container without
+the flag. An explicit image with the flag wins over `USE_DOCKER`; a bare
+`--docker` uses `USE_DOCKER`'s image when set.
+
+The deployment options are forwarded to the container. `TLS_PEM_KEY_FILE`
+and `TLS_CA_FILE` (or their `--tls-pem-key-file` / `--tls-ca-file` flags)
+mount their files into the container and serve them to the deployment, and
+`PYTHON` is ignored (the container uses its own interpreter). `LOCAL_ATLAS`
+is rejected with an error. Sharded clusters map the mongos ports (27017,
+27018).
+
+`MONGODB_VERSION=latest` or `latest-build` forwards the host's AWS
+credentials into the container, which presigns the nightly from the private
+bucket; on GitHub Actions runners `latest` maps to `latest-stable`. Set
+`MONGODB_DOWNLOAD_URL` to download a specific URL anonymously. Unpublished
+crypt_shared presigns from the same bucket; set `SKIP_CRYPT_SHARED=1` to skip
+it.
+
+The script copies `server.log` and the runner state to
+`.evergreen/orchestration/` and checks connectivity on 27017 before it
+returns, adding TLS arguments when the deployment has TLS enabled. The
+mirrored expansions map container paths to host paths; `CRYPT_SHARED_LIB_PATH`
+is blanked (the library exists only in the container), so download it on the
+host if a suite needs it. `SSL=yes` uses the `x509gen` certificates baked
+into the image at build time, so generate them before building.
+
+Stop the container with the same `--docker` setting you started it with:
+
+```bash
+bash .evergreen/run-mongodb.sh stop --docker
+```
+
 
 ### Testing Against Different Versions
 
@@ -265,7 +314,10 @@ locally and on on Evergreen.
 
 We make some of our Python scripts available as self-contained clis that do not require setting up a Python
 virtual environment.  For example, after running `.evergreen/setup.sh` you can run the resulting `.evergreen/mongodl`,
-`.evergreen/mongosh-dl` and `.evergreen/socks5srv` scripts directly.
+`.evergreen/mongosh-dl` and `.evergreen/socks5srv` scripts directly. The
+container-run logic is also Python: `.evergreen/docker/run_server.py`
+(standard library only), reached through the orchestration's docker dispatch
+and run with `uv run --project "$DRIVERS_TOOLS"`.
 
 ## Env Files
 

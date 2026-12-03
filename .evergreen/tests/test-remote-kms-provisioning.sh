@@ -15,7 +15,7 @@ ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 IMAGE=drivers-tools-remote-kms-provisioning-test
 
 # Some Evergreen hosts (e.g. RHEL) only ship podman, not docker; matches the
-# engine selection in .evergreen/docker/run-server.sh.
+# engine selection in .evergreen/docker/run_server.py.
 if command -v podman &> /dev/null; then
   DOCKER="sudo podman --storage-opt ignore_chown_errors=true"
 else
