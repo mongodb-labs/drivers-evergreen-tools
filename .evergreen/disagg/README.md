@@ -19,11 +19,11 @@ registry. The host needs an x86_64 Linux machine with Docker, the `aws` CLI, `py
 
 `setup.sh` takes these environment variables:
 
-| Variable         | Description                                                                           |
-| ---------------- | ------------------------------------------------------------------------------------- |
-| `DSC_SLS_TAG`    | SLS image tag. Default: the newest mainline tag. Pinning a known-good tag is advised. |
-| `DSC_MONGOD_TAG` | mongod image tag. Default: the one pinned by `slslocal`. Requires an Atlas build.     |
-| `AWS_*`          | Credentials with pull access to the SLS ECR repositories (see below).                 |
+| Variable         | Description                                                                                                                                                |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DSC_SLS_TAG`    | SLS image tag. Default: the newest mainline tag. Drivers should avoid pinning to test the latest image, but may pin to temporarily address test failures.  |
+| `DSC_MONGOD_TAG` | mongod image tag. Default: the one pinned by `slslocal`. Requires an Atlas build.                                                                          |
+| `AWS_*`          | Credentials with pull access to the SLS ECR repositories (see below).                                                                                      |
 
 ## Networking
 
