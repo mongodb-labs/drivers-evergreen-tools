@@ -39,8 +39,17 @@ if [ "$(uname -s)" != "Darwin" ]; then
 fi
 
 echo "Starting KMIP Server..."
-# TMPDIR is required to avoid "AF_UNIX path too long" errors.
-TMPDIR="$(dirname "$DRIVERS_TOOLS")" $COMMAND kms_kmip_server.py --ca_file $CSFLE_TLS_CA_FILE --cert_file $CSFLE_TLS_CERT_FILE --port 5698 >kms_kmip_server.log 2>&1 &
+# TMPDIR is required to avoid "AF_UNIX path too long" errors. Use a short path to avoid the AF_UNIX limit (104 bytes on macOS) on Unix sockets created by PyKMIP.
+case "$(uname -s)" in
+  Darwin | Linux)
+    KMIP_TMPDIR="$(mktemp -d /tmp/kmip.XXXXXX)"
+    echo "$KMIP_TMPDIR" >kmip_tmpdir.txt
+    ;;
+  *)
+    KMIP_TMPDIR="$(dirname "$DRIVERS_TOOLS")"
+    ;;
+esac
+TMPDIR="$KMIP_TMPDIR" $COMMAND kms_kmip_server.py --ca_file $CSFLE_TLS_CA_FILE --cert_file $CSFLE_TLS_CERT_FILE --port 5698 >kms_kmip_server.log 2>&1 &
 echo "$!" >kmip_pids.pid
 sleep 1
 cat kms_kmip_server.log
