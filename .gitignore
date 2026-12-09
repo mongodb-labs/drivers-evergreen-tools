@@ -114,6 +114,7 @@ mongodb-binaries.tgz
 tmp.json
 haproxy.conf
 *.pid
+.evergreen/csfle/kmip_tmpdir.txt
 .idea/
 .DS_Store
 *.log

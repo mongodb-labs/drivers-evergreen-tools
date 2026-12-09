@@ -12,6 +12,10 @@ if [ -f "kmip_pids.pid" ]; then
   done <kmip_pids.pid
   rm kmip_pids.pid
 fi
+if [ -f "kmip_tmpdir.txt" ]; then
+  rm -rf "$(cat kmip_tmpdir.txt)"
+  rm -f kmip_tmpdir.txt
+fi
 rm -f pykmip.db
 
 popd
