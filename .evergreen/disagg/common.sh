@@ -18,9 +18,9 @@ fail() {
   exit 1
 }
 
-# SLS images are tagged "linux-x86-64-<10gen/sls git sha>" for mainline builds; there is no "latest" tag.
-# The slslocal image and the SLS service images share a tag, so pick the most recently pushed mainline tag
-# present in both the slslocal and log repositories.
+# SLS images built from the mainline branch are tagged "<10gen/sls git sha>-mainline" and are not pruned;
+# there is no "latest" tag. The slslocal image and the SLS service images share a tag, so pick the most
+# recently pushed mainline tag present in both the slslocal and log repositories.
 resolve_sls_tag() {
   local tmpdir
   tmpdir="$(mktemp -d)"
@@ -36,8 +36,8 @@ resolve_sls_tag() {
 import json, re, sys
 
 
-def mainline(path, suffix=""):
-    pattern = r"linux-x86-64-[0-9a-f]{40}" + suffix
+def mainline(path):
+    pattern = r"[0-9a-f]{40}-mainline"
     with open(path) as f:
         images = json.load(f)["imageDetails"]
     out = {}
@@ -48,15 +48,15 @@ def mainline(path, suffix=""):
     return out
 
 
-def common(suffix=""):
-    a = mainline(sys.argv[1], suffix)
-    b = mainline(sys.argv[2], suffix)
+def common():
+    a = mainline(sys.argv[1])
+    b = mainline(sys.argv[2])
     return {t: b[t] for t in set(a) & set(b)}
 
 
-tags = common() or common("-debug")
+tags = common()
 if not tags:
-    sys.exit("ERROR: no common mainline linux-x86-64 image tag in the slslocal and log repositories")
+    sys.exit("ERROR: no common -mainline image tag in the slslocal and log repositories")
 print(max(tags, key=tags.get))
 PY
   rm -rf "${tmpdir}"
