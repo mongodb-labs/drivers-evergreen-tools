@@ -21,13 +21,13 @@
     "homepage": "https://github.com/mongodb-labs/drivers-evergreen-tools#readme",
     "dependencies": {
         "commander": "^15.1.0",
-        "minimatch": "^11.0.9",
-        "octokit": "^5.0.5",
+        "minimatch": "^11.0.10",
+        "octokit": "^5.0.7",
         "yaml": "^2.9.1"
     },
     "devDependencies": {
         "@eslint/js": "^10.0.1",
-        "eslint": "^10.15.0",
-        "globals": "^17.14.0"
+        "eslint": "^10.16.0",
+        "globals": "^17.15.0"
     }
 }
