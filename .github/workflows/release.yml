@@ -49,14 +49,14 @@ jobs:
           fi
 
       - name: "Checkout"
-        uses: mongodb-labs/drivers-github-tools/secure-checkout@93fbe45aa64cf4d57ea3198423eb0e46e8cd402d  # v3.1.2
+        uses: mongodb-labs/drivers-github-tools/secure-checkout@034ec34103f5a8080e19e09af25f0f6b7597bf8a  # v3.2.0
         with:
           app_id: ${{ vars.APP_ID }}
           private_key: ${{ secrets.APP_PRIVATE_KEY }}
           fetch-depth: 0
 
       - name: "Set up the signing environment"
-        uses: mongodb-labs/drivers-github-tools/setup@93fbe45aa64cf4d57ea3198423eb0e46e8cd402d  # v3.1.2
+        uses: mongodb-labs/drivers-github-tools/setup@034ec34103f5a8080e19e09af25f0f6b7597bf8a  # v3.2.0
         with:
           aws_role_arn: ${{ secrets.AWS_ROLE_ARN }}
           aws_region_name: ${{ vars.AWS_REGION_NAME }}
@@ -86,7 +86,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: "Create the signed tag"
-        uses: mongodb-labs/drivers-github-tools/tag-version@93fbe45aa64cf4d57ea3198423eb0e46e8cd402d  # v3.1.2
+        uses: mongodb-labs/drivers-github-tools/tag-version@034ec34103f5a8080e19e09af25f0f6b7597bf8a  # v3.2.0
         with:
           version: ${{ steps.bump.outputs.next-version }}
           push_tag: ${{ !inputs.dry_run }}
